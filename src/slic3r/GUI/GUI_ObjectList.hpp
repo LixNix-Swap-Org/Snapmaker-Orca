@@ -1,19 +1,31 @@
 #ifndef slic3r_GUI_ObjectList_hpp_
 #define slic3r_GUI_ObjectList_hpp_
 
+#include <cstdint>
+#include <cstddef>
+#include <functional>
 #include <map>
+#include <string>
+#include <utility>
 #include <vector>
 #include <set>
+#include <thread>
 
+#include <wx/arrstr.h>
 #include <wx/bitmap.h>
 #include <wx/dataview.h>
+#include <wx/gdicmn.h>
+#include <wx/event.h>
 #include <wx/menu.h>
+#include <wx/string.h>
+#include <wx/window.h>
 
 #include "Event.hpp"
-#include "wxExtensions.hpp"
 #include "ObjectDataViewModel.hpp"
 
 #include "libslic3r/PrintConfig.hpp"
+
+class wxBitmap;
 
 class wxBoxSizer;
 class wxBitmapComboBox;
@@ -26,6 +38,7 @@ class DynamicPrintConfig;
 class ModelConfig;
 class ModelObject;
 class ModelVolume;
+class TriangleSelector;
 class TriangleMesh;
 enum class ModelVolumeType : int;
 
@@ -35,9 +48,6 @@ typedef std::vector<ModelVolume*>                   ModelVolumePtrs;
 typedef double                                      coordf_t;
 typedef std::pair<coordf_t, coordf_t>               t_layer_height_range;
 typedef std::map<t_layer_height_range, ModelConfig> t_layer_config_ranges;
-
-// Manifold mesh may contain self-intersections, so we want to always allow fixing the mesh.
-#define FIX_THROUGH_CGAL_ALWAYS 1
 
 namespace GUI {
 
@@ -49,6 +59,14 @@ struct ObjectVolumeID {
 };
 
 typedef Event<ObjectVolumeID> ObjectSettingEvent;
+
+enum class ObjectOrder { Name, Filament, Height, Size };
+
+// Stable sort by natural name order, filament, top Z, or bounding box volume of the first instance.
+void sort_objects(std::vector<ModelObject*>& objects, ObjectOrder order, bool descending = false);
+
+// Set import-only presentation ranks without changing part order used by slicing.
+void set_import_volume_order(ModelObject& object, bool sort_names);
 
 class PartPlate;
 
@@ -88,7 +106,6 @@ struct MeshErrorsInfo
 class ObjectList : public wxDataViewCtrl
 {
 public:
-
     enum SELECTION_MODE
     {
         smUndef     = 0,
@@ -175,6 +192,10 @@ private:
     BitmapComboBox              *m_extruder_editor { nullptr };
 
     std::vector<wxBitmap*>      m_bmp_vector;
+
+    // Worker thread of smooth_mesh(); started and joined on the UI thread only,
+    // see smooth_mesh() and ~ObjectList().
+    std::thread                m_smooth_mesh_thread;
 
     int			m_selected_object_id = -1;
     bool		m_prevent_list_events = false;		// We use this flag to avoid circular event handling Select()
@@ -303,9 +324,12 @@ public:
     // ! ysFIXME - delete commented code after testing and rename "load_modifier" to something common
     //void                load_part(ModelObject& model_object, std::vector<ModelVolume*>& added_volumes, ModelVolumeType type, bool from_galery = false);
     void                load_modifier(const wxArrayString& input_files, ModelObject& model_object, std::vector<ModelVolume*>& added_volumes, ModelVolumeType type, bool from_galery = false);
-    void                load_generic_subobject(const std::string& type_name, const ModelVolumeType type);
-    void                load_shape_object(const std::string &type_name);
+    // interactive uses the size the user enters or saved as default; otherwise the shape gets its built-in default size.
+    void                load_generic_subobject(const std::string& type_name, const ModelVolumeType type, bool interactive = true);
+    void                load_shape_object(const std::string &type_name, bool interactive);
     void                load_mesh_object(const TriangleMesh &mesh, const wxString &name, bool center = true);
+    // One object holding one part per mesh; the parts keep their placement relative to each other.
+    void                load_mesh_object(const std::vector<std::pair<const TriangleMesh*, wxString>> &parts, const wxString &name, bool center = true);
     // BBS
     void                switch_to_object_process();
     bool                del_object(const int obj_idx, bool refresh_immediately = true);
@@ -452,6 +476,9 @@ public:
     void split_instances();
     void rename_item();
     void fix_through_cgal();
+    // Fixes every object on the selected plate, or on all plates.
+    void fix_all_through_cgal(bool all_plates);
+    void fix_through_cgal(const std::vector<int> &obj_idxs, const std::vector<int> &vol_idxs);
     void simplify();
     void smooth_mesh();
     void update_item_error_icon(const int obj_idx, int vol_idx) const ;
@@ -478,12 +505,21 @@ public:
     //BBS: remove const qualifier
     void set_extruder_for_selected_items(const int extruder);
     wxDataViewItemArray reorder_volumes_and_get_selection(int obj_idx, std::function<bool(const ModelVolume*)> add_to_selection = nullptr);
+    // Adds a painted modifier on a part to the model and to the list, without an undo snapshot.
+    // The paint, if any, is stored before the scene refresh, which rebuilds an open paint tool from the model.
+    ModelVolume*        add_painted_modifier(int obj_idx, const ModelVolume &host, const TriangleSelector *paint = nullptr);
+    // Adds a painted modifier on the selected part or object and selects it.
+    void                add_painted_modifier();
+    void                open_painted_modifier_tool(const ModelVolume &painted_modifier);
+    bool                is_painted_modifier_item(const wxDataViewItem &item) const;
     void apply_volumes_order();
 
     // BBS
     void on_plate_added(PartPlate* part_plate);
     void on_plate_deleted(int plate_index);
     void reload_all_plates(bool notify_partplate = false);
+    // Sorts the selected plate or every plate, which sets the print order; repeating a sort reverses it.
+    void order_objects(ObjectOrder order, bool all_plates);
     void on_plate_selected(int plate_index);
     void notify_instance_updated(int obj_idx);
     void object_config_options_changed(const ObjectVolumeID& ov_id);

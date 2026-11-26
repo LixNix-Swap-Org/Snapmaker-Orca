@@ -9,7 +9,7 @@
 #include <shellapi.h>
 #include <wchar.h>
 #include <shlobj.h>
-#include "sentry_wrapper/SentryWrapper.hpp"
+#include "app_common/SentryWrapper.hpp"
 
 #ifdef SLIC3R_GUI
 extern "C"
@@ -35,6 +35,7 @@ extern "C"
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <stdio.h>
+#include <boost/algorithm/string/constants.hpp>
 
 using namespace Slic3r;
 

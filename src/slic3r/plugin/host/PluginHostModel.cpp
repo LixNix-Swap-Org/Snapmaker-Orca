@@ -1,13 +1,25 @@
 #include "PluginHostBindings.hpp"
 #include "PluginHostMesh.hpp"
+#include <pybind11/pybind11.h>
+#include <pybind11/pytypes.h>
+#include <pybind11/cast.h>
 #include "slic3r/plugin/PluginBindingUtils.hpp"
 
+#include <cstddef>
 #include <libslic3r/Model.hpp>
 
 #include <pybind11/stl.h>
 
 #include <memory>
 #include <string>
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/Config.hpp"
+#include "libslic3r/Geometry.hpp"
+#include "libslic3r/ObjectID.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+#include <pybind11/detail/common.h>
+#include <pybind11/detail/descr.h>
 
 namespace py = pybind11;
 
@@ -31,7 +43,8 @@ void host_bindings::register_model(py::module_& host)
         .value("PreciseSeamRight", ModelVolumeType::PRECISE_SEAM_RIGHT)
         .value("PreciseSeamEnforced", ModelVolumeType::PRECISE_SEAM_ENFORCED)
         .value("PreciseSeamBlocked", ModelVolumeType::PRECISE_SEAM_BLOCKED)
-        .value("PreciseSeamNeutral", ModelVolumeType::PRECISE_SEAM_NEUTRAL);
+        .value("PreciseSeamNeutral", ModelVolumeType::PRECISE_SEAM_NEUTRAL)
+        .value("PaintedModifier", ModelVolumeType::PAINTED_MODIFIER);
 
     py::class_<ModelVolume, std::unique_ptr<ModelVolume, py::nodelete>>(host, "ModelVolume")
         .def("id", [](const ModelVolume& volume) { return volume.id().id; })

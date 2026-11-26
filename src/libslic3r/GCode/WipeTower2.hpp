@@ -4,14 +4,20 @@
 #define WipeTower2_
 
 #include <cmath>
+#include <cstddef>
+#include <limits>
+#include <math.h>
 #include <string>
 #include <sstream>
 #include <utility>
 #include <algorithm>
+#include <vector>
 
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "WipeTower.hpp"
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/PrintConfig.hpp"
 namespace Slic3r
 {
 
@@ -78,6 +84,7 @@ public:
         float ramming_depth   = 0.f;
         float first_wipe_line = 0.f;
         float wiping_depth    = 0.f; // whole rows of the purging tool
+        bool  narrow          = false; // at most one purge line beside the ramming lines: rows of one line
         float total() const { return ramming_depth + wiping_depth; }
     };
     static ToolChangeDepth toolchange_depth(const ToolChangeGeometry &geometry);

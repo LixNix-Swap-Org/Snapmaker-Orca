@@ -2,19 +2,28 @@
 
 #include "libslic3r/AppConfig.hpp"
 
-#include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
-#include "slic3r/GUI/3DScene.hpp"
 #include "slic3r/GUI/InstanceCheck.hpp"
+#ifdef __APPLE__
+#include "slic3r/GUI/DeepLinkHandlerMac.h"
+#endif
 #include "slic3r/GUI/format.hpp"
 #include "slic3r/GUI/MainFrame.hpp"
-#include "slic3r/GUI/Plater.hpp"
+#include "slic3r/GUI/I18N.hpp"
 
 // To show a message box if GUI initialization ends up with an exception thrown.
+#include <vector>
+#include <utility>
+#include <wx/init.h>
+#include "libslic3r/Exception.hpp"
+#include <boost/log/trivial.hpp>
+#include <ostream>
+#include <exception>
 #include <wx/msgdlg.h>
 
 #include <boost/nowide/iostream.hpp>
 #include <boost/nowide/convert.hpp>
+#include <wx/string.h>
 
 #ifdef _WIN32
     #include <Windows.h>
@@ -59,6 +68,9 @@ int GUI_Run(GUI_InitParams &params)
 //      gui->autosave = m_config.opt_string("autosave");
         GUI::GUI_App::SetInstance(gui);
         gui->init_params = &params;
+#ifdef __APPLE__
+        register_mac_deep_link_handler();
+#endif
 
 #ifdef _WIN32
         // argv[0] from boost::nowide::narrow() is UTF-8, but wxEntry expects
