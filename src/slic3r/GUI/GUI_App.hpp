@@ -965,6 +965,8 @@ public:
     // Snapmaker Orca: hands the preference "process_follows_nozzle" to the preset bundle, refreshes
     // the nozzle tab hints and the Speed page line and re-applies the background process.
     void            update_process_follows_nozzle();
+    // Snapmaker Orca: hands preference "filament_nozzle_scaling" to the preset bundle and re-applies the background process.
+    void            update_filament_nozzle_scaling();
     void            open_presetbundledialog(size_t open_on_tab = 0, const std::string& highlight_option = std::string());
     void            open_plugins_dialog(size_t open_on_tab = 0, const std::string& highlight_option = std::string());
     // Called on the GUI thread after an audit prompt stores a grant outside the Plugins dialog.

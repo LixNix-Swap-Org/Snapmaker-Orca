@@ -3923,6 +3923,7 @@ bool GUI_App::on_init_inner()
     // Snapmaker Orca: before the presets and the selections are loaded, which read it.
     preset_bundle->nozzle_filament_enabled = app_config->get_bool("filament_follows_nozzle");
     preset_bundle->process_follows_nozzle  = app_config->get_bool("process_follows_nozzle");
+    preset_bundle->filament_nozzle_scaling = app_config->get_bool("filament_nozzle_scaling");
     if (app_config->has_section("extruder_presets"))
         preset_bundle->extruder_presets = app_config->get_section("extruder_presets");
 
@@ -10503,6 +10504,18 @@ void GUI_App::update_process_follows_nozzle()
         // The next apply composes or decomposes the process table.
         plater_->schedule_background_process();
     }
+}
+
+void GUI_App::update_filament_nozzle_scaling()
+{
+    if (preset_bundle == nullptr || app_config == nullptr)
+        return;
+    const bool enabled = app_config->get_bool("filament_nozzle_scaling");
+    if (preset_bundle->filament_nozzle_scaling == enabled)
+        return;
+    preset_bundle->filament_nozzle_scaling = enabled;
+    if (plater_ != nullptr)
+        plater_->schedule_background_process();
 }
 
 void GUI_App::open_preferences() { open_preferences(PreferencesTab::General); }

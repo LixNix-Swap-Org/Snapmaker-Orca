@@ -1368,6 +1368,8 @@ public:
     // another nozzle size although one for their head exists (action: run the pass), and filaments the
     // plate map sends to a head of another size than the project map. Replaced only on text change.
     void check_nozzle_filament_versions();
+    // Snapmaker Orca: an info on slots slicing with scaled values, a warning on fiber ones below 0.4 mm.
+    void check_filament_nozzle_scaling();
     // Snapmaker Orca: after a project load (pending flag set by load_files), notifies where the per-head
     // process presets recorded in the project differ from the current ones; nothing is switched.
     // See libslic3r/PerHeadProcess.hpp.

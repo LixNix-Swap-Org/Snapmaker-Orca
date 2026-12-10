@@ -227,6 +227,7 @@
 #include "libslic3r/Utils.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/NozzleFilamentPresets.hpp"
+#include "libslic3r/NozzleFilamentScaling.hpp"
 #include "libslic3r/PerHeadProcess.hpp"
 #include "libslic3r/FilamentFlowColumns.hpp"
 #include "libslic3r/LocalesUtils.hpp"
@@ -14681,6 +14682,10 @@ struct Plater::priv
     // The texts of the two persistent warnings as shown last (check_nozzle_filament_versions()).
     std::string         nozzle_filament_last_text;
     std::string         nozzle_filament_plate_last_text;
+    // Snapmaker Orca: each slot's scaling at the last apply and its notices (check_filament_nozzle_scaling()).
+    std::vector<NozzleFilament::SlotScaling> filament_scalings;
+    std::string                              filament_scaling_last_text;
+    std::string                              fiber_scaling_last_text;
     // Set when a project's config is loaded into the presets; the first apply that follows compares
     // the loaded per tool head process record and clears it (check_per_head_process_record()).
     bool                per_head_process_check_pending { false };
@@ -15109,7 +15114,7 @@ struct Plater::priv
 
     void process_validation_warning(StringObjectException const &warning) const;
     void notify_filament_compatibility_after_apply();
-    // Snapmaker Orca: the config of every Print::apply of `plate`, with its filament maps.
+    // Snapmaker Orca: the config of every Print::apply of `plate`, with its filament maps; sets filament_scalings.
     DynamicPrintConfig plate_print_config(PartPlate *plate);
     bool has_incompatible_mixed_filament_in_use() const;
     bool can_current_plate_be_sliced() const;
@@ -19652,12 +19657,12 @@ DynamicPrintConfig Plater::priv::plate_print_config(PartPlate *plate)
 {
     PresetBundle *bundle = wxGetApp().preset_bundle;
     if (plate == nullptr || bundle->get_printer_extruder_count() <= 1)
-        return bundle->full_config_for_print(false);
+        return bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &filament_scalings);
     std::vector<int> f_maps        = plate->get_real_filament_maps(bundle->project_config);
     std::vector<int> f_volume_maps = plate->get_filament_volume_maps();
     if (f_volume_maps.empty())
         f_volume_maps = bundle->get_default_nozzle_volume_types_for_filaments(f_maps);
-    return bundle->full_config_for_print(false, f_maps, f_volume_maps);
+    return bundle->full_config_for_print(false, f_maps, f_volume_maps, nullptr, plate->get_real_filament_map_mode(bundle->project_config), &filament_scalings);
 }
 
 void Plater::priv::notify_filament_compatibility_after_apply()
@@ -19667,6 +19672,8 @@ void Plater::priv::notify_filament_compatibility_after_apply()
     q->check_high_flow_filaments();
     // Snapmaker Orca: filaments on presets made for another nozzle size than their tool head.
     q->check_nozzle_filament_versions();
+    // Snapmaker Orca: filaments that slice with values scaled to their nozzle size.
+    q->check_filament_nozzle_scaling();
 
     if (printer_technology != ptFFF)
         return;
@@ -25170,6 +25177,8 @@ int Plater::new_project(Ops::Prompts prompts, bool silent, const wxString& proje
     p->high_flow_last_error_text.clear();
     p->nozzle_filament_last_text.clear();
     p->nozzle_filament_plate_last_text.clear();
+    p->filament_scaling_last_text.clear();
+    p->fiber_scaling_last_text.clear();
     p->per_head_process_check_pending = false;
     // Snapmaker Orca: the process preset and the speeds flow chosen per tool head and the record
     // of what printed belong to the project that ends here (libslic3r/PerHeadProcess.hpp).
@@ -35395,6 +35404,8 @@ static Plater::NozzleFollowResult nozzle_follow_report(const PresetBundle *bundl
 {
     using FollowReason = Plater::FollowReason;
     Plater::NozzleFollowResult result;
+    const bool                  scaling = bundle->filament_nozzle_scaling;
+    const NozzleFilament::State heads   = scaling ? NozzleFilament::head_state(*bundle) : NozzleFilament::State();
 
     auto join_numbers = [](const std::vector<size_t> &slots) {
         std::string out;
@@ -35448,12 +35459,30 @@ static Plater::NozzleFollowResult nozzle_follow_report(const PresetBundle *bundl
                                                 target.slot + 1, target.to, target.head_size));
             result.warning = true;
             break;
-        case Reason::Unchanged:
-            if (target.size_agnostic)
-                kept_lines.emplace_back(GUI::format(_u8L("Filament %1% uses \"%2%\", which is not made for a particular nozzle size. Check its "
-                                                         "maximum volumetric speed for the %3% mm nozzle."),
-                                                    target.slot + 1, target.to, target.head_size));
+        case Reason::Unchanged: {
+            if (!target.size_agnostic)
+                break;
+            const Preset *preset  = bundle->filaments.find_preset(target.to, false);
+            const Preset *version = nullptr;
+            if (scaling && preset != nullptr) {
+                if (NozzleFilament::slot_scaling(*bundle, heads, *preset, target.head, target.head_size).from > 0.) {
+                    kept_lines.emplace_back(GUI::format(_u8L("Filament %1% uses \"%2%\", scaled to the %3% mm nozzle."), target.slot + 1, target.to,
+                                                        target.head_size));
+                    break;
+                }
+                const Preset &machine = NozzleFilament::extruder_machine(*bundle, heads, target.head, target.head_size);
+                if (NozzleFilament::scaling_source_size(*bundle, *preset, machine, target.head_size) <= 0.)
+                    break;
+                version = NozzleFilament::size_version(*bundle, *preset, machine, target.head_size);
+            }
+            std::string line = GUI::format(_u8L("Filament %1% uses \"%2%\", which is not made for a particular nozzle size. Check its "
+                                                "maximum volumetric speed for the %3% mm nozzle."),
+                                           target.slot + 1, target.to, target.head_size);
+            if (version != nullptr)
+                line += " " + GUI::format(_u8L("The preset for that size is \"%1%\"."), version->name);
+            kept_lines.emplace_back(std::move(line));
             break;
+        }
         case Reason::NoFamily:
         case Reason::Skipped:
             break;
@@ -35466,6 +35495,12 @@ static Plater::NozzleFollowResult nozzle_follow_report(const PresetBundle *bundl
     else if (switched.size() > 1)
         result.lines.emplace_back(GUI::format(_u8L("Filaments %1% now use the presets for the size of their nozzles."), join_numbers(switched)));
     for (const auto &[size, materials] : no_version) {
+        if (scaling) {
+            result.lines.emplace_back(GUI::format(_u8L("No %1% mm preset exists for: %2%. The presets of the printer's nozzle size are used, scaled to "
+                                                       "%1% mm."),
+                                                  size, boost::algorithm::join(materials, ", ")));
+            continue;
+        }
         result.lines.emplace_back(GUI::format(_u8L("No %1% mm preset exists for: %2%. The presets of the printer's nozzle size are used; check flow "
                                                    "ratio, pressure advance and maximum volumetric speed."),
                                               size, boost::algorithm::join(materials, ", ")));
@@ -35646,6 +35681,58 @@ void Plater::check_nozzle_filament_versions()
             nm->push_notification(NotificationType::SMNozzleFilamentPlateMap, NotificationManager::NotificationLevel::WarningNotificationLevel, plate_text);
         p->nozzle_filament_plate_last_text = plate_text;
     }
+}
+
+void Plater::check_filament_nozzle_scaling()
+{
+    NotificationManager *nm = get_notification_manager();
+    if (nm == nullptr)
+        return;
+    std::string text, fiber_text;
+    if (p->printer_technology == ptFFF && !only_gcode_mode()) {
+        std::string slots, fiber_slots;
+        size_t      count = 0, fibers = 0;
+        double      to = 0., fiber_to = 0.;
+        for (size_t slot = 0; slot < p->filament_scalings.size(); ++slot) {
+            const NozzleFilament::SlotScaling &scaling = p->filament_scalings[slot];
+            if (scaling.from <= 0.)
+                continue;
+            const std::string number = std::to_string(slot + 1);
+            if (scaling.fiber && scaling.to < NozzleFilament::reference_nozzle_size - EPSILON) {
+                fiber_slots += (fiber_slots.empty() ? "" : ", ") + number;
+                fiber_to = scaling.to;
+                ++fibers;
+                continue;
+            }
+            slots += (slots.empty() ? "" : ", ") + number;
+            to = scaling.to;
+            ++count;
+        }
+        if (count == 1)
+            text = GUI::format(_u8L("Filament %1% uses values scaled to the %2% mm nozzle. They should normally work but may need tuning."), slots, to);
+        else if (count > 1)
+            text = GUI::format(_u8L("Filaments %1% use values scaled to their nozzle sizes. They should normally work but may need tuning."), slots);
+        if (fibers == 1)
+            fiber_text = GUI::format(_u8L("Filament %1% is a carbon or glass fiber filament and will likely not work on the %2% mm nozzle."), fiber_slots,
+                                     fiber_to);
+        else if (fibers > 1)
+            fiber_text = GUI::format(_u8L("Filaments %1% are carbon or glass fiber filaments and will likely not work on nozzles below 0.4 mm."),
+                                     fiber_slots);
+    }
+    if (text.empty())
+        nm->close_notification_of_type(NotificationType::SMFilamentNozzleScaling);
+    else if (text != p->filament_scaling_last_text) {
+        nm->close_notification_of_type(NotificationType::SMFilamentNozzleScaling);
+        nm->push_info_notification(NotificationType::SMFilamentNozzleScaling, text);
+    }
+    p->filament_scaling_last_text = text;
+    if (fiber_text.empty())
+        nm->close_notification_of_type(NotificationType::SMScaledFiberFilament);
+    else if (fiber_text != p->fiber_scaling_last_text) {
+        nm->close_notification_of_type(NotificationType::SMScaledFiberFilament);
+        nm->push_notification(NotificationType::SMScaledFiberFilament, NotificationManager::NotificationLevel::WarningNotificationLevel, fiber_text);
+    }
+    p->fiber_scaling_last_text = fiber_text;
 }
 
 void Plater::check_per_head_process_record()

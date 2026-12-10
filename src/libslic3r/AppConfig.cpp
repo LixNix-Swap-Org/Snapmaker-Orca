@@ -617,6 +617,11 @@ void AppConfig::set_defaults()
         set_bool("process_follows_nozzle", true);
     }
 
+    // Snapmaker Orca: NozzleFilamentScaling.hpp; GUI_App copies it into PresetBundle::filament_nozzle_scaling.
+    if (get("filament_nozzle_scaling").empty()) {
+        set_bool("filament_nozzle_scaling", false);
+    }
+
     if (get("enable_high_low_temp_mixed_printing").empty()){
         set_bool("enable_high_low_temp_mixed_printing", false);
     }

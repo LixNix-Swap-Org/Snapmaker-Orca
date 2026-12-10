@@ -475,6 +475,8 @@ set(lisbslic3r_sources
     FilamentFlowColumns.hpp
     NozzleFilamentPresets.cpp
     NozzleFilamentPresets.hpp
+    NozzleFilamentScaling.cpp
+    NozzleFilamentScaling.hpp
     PerHeadProcess.cpp
     PerHeadProcess.hpp
     UsedFilaments.cpp

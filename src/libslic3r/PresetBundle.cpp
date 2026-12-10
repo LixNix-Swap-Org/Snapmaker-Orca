@@ -33,6 +33,7 @@
 
 #include "PresetBundle.hpp"
 #include "Slicing.hpp"
+#include "NozzleFilamentScaling.hpp"
 #include "PerHeadProcess.hpp"
 #include "FilamentFlowColumns.hpp"
 
@@ -6234,10 +6235,14 @@ DynamicPrintConfig PresetBundle::full_config(bool apply_extruder, std::optional<
 
 DynamicPrintConfig PresetBundle::full_config_for_print(bool apply_extruder, std::optional<std::vector<int>> filament_maps,
                                                        std::optional<std::vector<int>> filament_volume_maps,
-                                                       std::vector<PerHeadProcess::Source> *sources) const
+                                                       std::vector<PerHeadProcess::Source> *sources,
+                                                       std::optional<FilamentMapMode> filament_map_mode,
+                                                       std::vector<NozzleFilament::SlotScaling> *scalings) const
 {
     if (sources != nullptr)
         sources->clear();
+    if (scalings != nullptr)
+        scalings->clear();
     // Snapmaker Orca: the preferred layer heights as entered are planned here, for slicing only
     // (Slicing.hpp); the presets keep the entered values and the process preset's layer height.
     auto planned = [](DynamicPrintConfig config) {
@@ -6245,7 +6250,7 @@ DynamicPrintConfig PresetBundle::full_config_for_print(bool apply_extruder, std:
         return config;
     };
     const bool fff   = this->printers.get_edited_preset().printer_technology() == ptFFF;
-    auto       plain = [&]() { return fff ? this->full_fff_config(apply_extruder, filament_maps, filament_volume_maps, true) : this->full_sla_config(); };
+    auto       plain = [&]() { return fff ? this->full_fff_config(apply_extruder, filament_maps, filament_volume_maps, true, filament_map_mode, scalings) : this->full_sla_config(); };
     // The preference off and no head with a chosen preset: the plain config (PerHeadProcess::active).
     if (!PerHeadProcess::active(*this) || !fff)
         return planned(plain());
@@ -6258,7 +6263,7 @@ DynamicPrintConfig PresetBundle::full_config_for_print(bool apply_extruder, std:
         return planned(plain());
     // Composed on the unexpanded config: Print::apply narrows the composed per-head layout the
     // same way the expansion of full_fff_config(true) would.
-    DynamicPrintConfig out = this->full_fff_config(false, filament_maps, filament_volume_maps, true);
+    DynamicPrintConfig out = this->full_fff_config(false, filament_maps, filament_volume_maps, true, filament_map_mode, scalings);
     if (!PerHeadProcess::compose(out, PerHeadProcess::all_edited_keys(*this), heads))
         return planned(plain());
     if (sources != nullptr)
@@ -6343,8 +6348,11 @@ std::set<std::string> PresetBundle::project_different_keys(const std::string &di
     return keys_set;
 }
 
-DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optional<std::vector<int>> filament_maps_new, std::optional<std::vector<int>> filament_volume_maps_new, bool for_print) const
+DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optional<std::vector<int>> filament_maps_new, std::optional<std::vector<int>> filament_volume_maps_new, bool for_print,
+                                                 std::optional<FilamentMapMode> filament_map_mode, std::vector<NozzleFilament::SlotScaling> *scalings_out) const
 {
+    if (scalings_out != nullptr)
+        scalings_out->clear();
     DynamicPrintConfig out;
     out.apply(FullPrintConfig::defaults());
     out.apply(this->prints.get_edited_preset().config);
@@ -6437,6 +6445,14 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
         //BBS: update filament config related with variants
         DynamicPrintConfig filament_config = this->filaments.get_edited_preset().config;
         repair_filament_copy(filament_config, this->filaments.get_edited_preset().name);
+        if (for_print && this->filament_nozzle_scaling) {
+            auto scaling = NozzleFilament::slot_scalings(*this, out, { &this->filaments.get_edited_preset() }, filament_maps, filament_map_mode);
+            for (NozzleFilament::SlotScaling &slot : scaling)
+                if (!NozzleFilament::scale_filament_config(filament_config, slot.from, slot.to, slot.kept))
+                    slot.from = 0.;
+            if (scalings_out != nullptr)
+                *scalings_out = std::move(scaling);
+        }
         // Orca: a multi-variant filament resolves its variants on a single-variant printer too.
         if (apply_extruder && ((extruder_count > 1) || different_extruder || filament_config.has_multi_variant_filament()))
             filament_config.update_values_to_printer_extruders(out, extruder_count, extruder_volume_type_count, nozzle_volume_types, filament_options_with_variant, "", "filament_extruder_variant", 1, filament_maps[0], (NozzleVolumeType)filament_volume_maps[0]);
@@ -6528,15 +6544,23 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
             different_settings.emplace_back(different_filament_settings);
         }
 
+        // Snapmaker Orca: NozzleFilamentScaling.hpp.
+        std::vector<NozzleFilament::SlotScaling> scalings;
+        if (for_print && this->filament_nozzle_scaling)
+            scalings = NozzleFilament::slot_scalings(*this, out, filament_presets, filament_maps, filament_map_mode);
         std::vector<DynamicPrintConfig> filament_temp_configs;
         filament_temp_configs.resize(num_filaments);
         for (size_t i = 0; i < num_filaments; ++i) {
             filament_temp_configs[i] = *(filament_configs[i]);
             repair_filament_copy(filament_temp_configs[i], filament_presets[i]->name);
+            if (i < scalings.size() && !NozzleFilament::scale_filament_config(filament_temp_configs[i], scalings[i].from, scalings[i].to, scalings[i].kept))
+                scalings[i].from = 0.;
             // Orca: a multi-variant filament resolves its variants on a single-variant printer too.
             if (apply_extruder && ((extruder_count > 1) || different_extruder || filament_temp_configs[i].has_multi_variant_filament()))
                 filament_temp_configs[i].update_values_to_printer_extruders(out, extruder_count, extruder_volume_type_count, nozzle_volume_types, filament_options_with_variant, "", "filament_extruder_variant", 1, filament_maps[i], (NozzleVolumeType)filament_volume_maps[i]);
         }
+        if (scalings_out != nullptr)
+            *scalings_out = std::move(scalings);
 
         // loop through options and apply them to the resulting config.
         std::vector<int> filament_variant_count(num_filaments, 1);

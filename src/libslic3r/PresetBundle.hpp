@@ -70,6 +70,8 @@ struct ConnectMachineInfo
 
 namespace Slic3r {
 
+namespace NozzleFilament { struct SlotScaling; }
+
 struct AMSMapInfo
 {
     /*for new ams mapping*/ // from struct FilamentInfo
@@ -549,6 +551,8 @@ public:
     // Snapmaker Orca: preference "process_follows_nozzle" (PerHeadProcess.hpp), off unless the application
     // sets it. A preset chosen for a head applies either way (gate: PerHeadProcess::active).
     bool                        process_follows_nozzle { false };
+    // Snapmaker Orca: preference "filament_nozzle_scaling" (NozzleFilamentScaling.hpp), off unless the application sets it.
+    bool                        filament_nozzle_scaling { false };
     // Snapmaker Orca: default process preset per nozzle size (PerHeadProcess::pinned_of).
     std::map<std::string, std::string> extruder_presets;
     // Session memory of the rule, never stored: (family, machine preset name) -> the user preset
@@ -644,9 +648,12 @@ public:
     // Snapmaker Orca: the config every GUI Print::apply site uses: full_config(apply_extruder, maps...) without the
     // values set for another nozzle size. When PerHeadProcess::active and a head prints with another process preset,
     // the process columns are composed per head on the unexpanded config. `sources` receives what each head prints with.
+    // With filament_nozzle_scaling, flow values are scaled per slot into `scalings`; `filament_map_mode`: the plate's.
     DynamicPrintConfig          full_config_for_print(bool apply_extruder = true, std::optional<std::vector<int>> filament_maps = std::nullopt,
                                                       std::optional<std::vector<int>> filament_volume_maps = std::nullopt,
-                                                      std::vector<PerHeadProcess::Source> *sources = nullptr) const;
+                                                      std::vector<PerHeadProcess::Source> *sources = nullptr,
+                                                      std::optional<FilamentMapMode> filament_map_mode = std::nullopt,
+                                                      std::vector<NozzleFilament::SlotScaling> *scalings = nullptr) const;
 
     // Default per-filament nozzle-volume types: each filament inherits the volume type of the
     // extruder it maps to (1-based f_maps), Standard when unknown.
@@ -1170,7 +1177,9 @@ private:
     /*ConfigSubstitutions         load_config_file_config_bundle(
         const std::string &path, const boost::property_tree::ptree &tree, ForwardCompatibilitySubstitutionRule compatibility_rule);*/
 
-    DynamicPrintConfig          full_fff_config(bool apply_extruder, std::optional<std::vector<int>> filament_maps=std::nullopt, std::optional<std::vector<int>> filament_volume_maps=std::nullopt, bool for_print = false) const;
+    DynamicPrintConfig          full_fff_config(bool apply_extruder, std::optional<std::vector<int>> filament_maps=std::nullopt, std::optional<std::vector<int>> filament_volume_maps=std::nullopt, bool for_print = false,
+                                                std::optional<FilamentMapMode> filament_map_mode = std::nullopt,
+                                                std::vector<NozzleFilament::SlotScaling> *scalings = nullptr) const;
     DynamicPrintConfig          full_sla_config() const;
 
     // Orca: used for validation only

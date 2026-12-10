@@ -208,6 +208,10 @@ enum class NotificationType
     // Snapmaker Orca: the filament map of the current plate sends a filament to a tool head of
     // another size than the one its preset follows. One notification, persistent.
     SMNozzleFilamentPlateMap,
+    // Snapmaker Orca: slots slicing with scaled values (Plater::check_filament_nozzle_scaling()).
+    SMFilamentNozzleScaling,
+    // Snapmaker Orca: carbon or glass fiber filaments scaled below 0.4 mm, same check.
+    SMScaledFiberFilament,
     // Snapmaker Orca: plate/nozzle advice of Plater::notify_filament_compatibility_after_apply,
     // re-issued after every apply. Own type, so closing it leaves other notifications alone;
     // several texts at once (m_multiple_types).
@@ -267,6 +271,8 @@ public:
 	// ErrorNotificationLevel are never faded out.
     void push_notification(NotificationType type, NotificationLevel level, const std::string& text, const std::string& hypertext = "",
                            std::function<bool(wxEvtHandler*)> callback = std::function<bool(wxEvtHandler*)>(), int timestamp = 0);
+    // Snapmaker Orca: an info notification without fade-out.
+    void push_info_notification(NotificationType type, const std::string& text);
 	// Pushes basic_notification with delay. See push_delayed_notification_data.
 	void push_delayed_notification(const NotificationType type, std::function<bool(void)> condition_callback, int64_t initial_delay, int64_t delay_interval);
 	// Removes all notifications of type from m_waiting_notifications

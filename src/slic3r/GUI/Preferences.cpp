@@ -1243,6 +1243,9 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxString too
         if (param == "process_follows_nozzle")
             wxGetApp().update_process_follows_nozzle();
 
+        if (param == "filament_nozzle_scaling")
+            wxGetApp().update_filament_nozzle_scaling();
+
         if (param == "enable_high_low_temp_mixed_printing") {
             if (checkbox->GetValue()) {
                 const wxString warning_title = _L("Bed Temperature Difference Warning");
@@ -2524,6 +2527,19 @@ void PreferencesDialog::create_items()
            "extruder whether this is on or off."),
         "process_follows_nozzle");
     g_sizer->Add(item_process_follows_nozzle);
+
+    // Snapmaker Orca: libslic3r/NozzleFilamentScaling.hpp.
+    auto item_filament_nozzle_scaling = create_item_checkbox(_L("Scale filaments for other nozzle sizes"),
+        _L("If enabled, filaments without a profile for an extruder's nozzle size slice with volumetric speeds and pressure advance scaled to it."),
+        "filament_nozzle_scaling", wxEmptyString, wxEmptyString,
+        [this](bool new_val, bool) {
+            if (!new_val)
+                return false;
+            MessageDialog dialog(this, _L("Filaments without a profile for the nozzle size will slice with scaled values. They should normally work but may need tuning."),
+                                 _L("Scale filaments for other nozzle sizes"), wxICON_INFORMATION | wxOK | wxCANCEL | wxCENTRE);
+            return dialog.ShowModal() == wxID_OK;
+        });
+    g_sizer->Add(item_filament_nozzle_scaling);
 
     // prevent burst calling on keyboard / spin events
     m_filament_height_timer.Bind(wxEVT_TIMER, [](wxTimerEvent&) { Ops::apply_preference("filaments_area_preferred_count"); });
