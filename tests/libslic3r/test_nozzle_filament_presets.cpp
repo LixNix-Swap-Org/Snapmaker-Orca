@@ -977,8 +977,7 @@ TEST_CASE("The vendor cache yields the same families as the JSON files", "[Nozzl
 TEST_CASE("A project keeps the preset of every slot, whatever nozzle size it was made for", "[NozzleFilament][nozzle_filament_project]")
 {
     // Tool head 1 carries a 0.2 mm nozzle and prints the preset for 0.2 mm, the other tool heads
-    // print the preset of the same material for 0.4 mm. One filament per tool head: a load fills
-    // the slots up to the tool heads anyway.
+    // print the preset of the same material for 0.4 mm. One filament per tool head.
     const std::vector<std::string> slots = {PLA_02, PLA_04, PLA_04, PLA_04};
     auto          loaded = load_snapmaker_bundle();
     PresetBundle &bundle = *loaded;

@@ -280,7 +280,6 @@ void register_filament_tools(CommandCatalog& catalog)
 
     // The + and - buttons above the filament list and a slot's Delete menu item, each named as the button or menu item is, in the Speed
     // Dial's section Filament.
-    const std::string slot_buttons = "Refused for a printer that has one filament per extruder, which shows no + and - buttons.";
     catalog.add(inspect_tool(
         "filament_list", L("List the filaments"),
         "Read the filament list as the sidebar shows it. filaments has a row per slot in config order, the physical "
@@ -306,9 +305,8 @@ void register_filament_tools(CommandCatalog& catalog)
                                                 "Add a filament slot, as the + button above the filament list does. It takes the next "
                                                 "colour and the last slot's preset (change them with `filament_set_colour` and "
                                                 "`preset_select` `filament_slot`). It goes after the physical slots: mixed "
-                                                "filaments move up by one, and objects on them follow. " +
-                                                    slot_buttons + " Reply: `filament_slot` (the new slot) and `filament_slots` (how many the "
-                                                                   "project has).",
+                                                "filaments move up by one, and objects on them follow. Reply: `filament_slot` "
+                                                "(the new slot) and `filament_slots` (how many the project has).",
                                                 object_schema({}), json(), filament_add_command),
                                     L("Filament"), "add_filament")));
     catalog.add(reaching(
@@ -322,11 +320,10 @@ void register_filament_tools(CommandCatalog& catalog)
                                "names its filaments again. A merge into a mixed filament that mixes the slot asks first, as Merge "
                                "with does, and replies `blocked_by_dialog`, unless `break_mix` answers: `true` merges, `false` refuses "
                                "(`mixed_uses_slot`). Refused: the only physical slot, and a mixed filament while one physical "
-                               "slot is left, where the sidebar hides the mixed filaments (`filament_add` first). " +
-                                   slot_buttons + " Not in the undo history. Reply: `filament_slot` (the slot deleted), `merged_into` "
-                                                  "(the slot its objects went to, as numbered afterwards), `filament_slots`, and "
-                                                  "`broken_mixed` (the mixed filaments broken afterwards, as numbered then) where "
-                                                  "there are any.",
+                               "slot is left, where the sidebar hides the mixed filaments (`filament_add` first). Not in the "
+                               "undo history. Reply: `filament_slot` (the slot deleted), `merged_into` (the slot its objects "
+                               "went to, as numbered afterwards), `filament_slots`, and `broken_mixed` (the mixed filaments "
+                               "broken afterwards, as numbered then) where there are any.",
                                object_schema({{"filament_slot", {{"type", "integer"},
                                                                  {"minimum", 1},
                                                                  {"description", "The 1-based filament slot. Default: the last "

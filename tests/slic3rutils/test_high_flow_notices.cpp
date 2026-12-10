@@ -465,6 +465,63 @@ TEST_CASE("The Material settings open on the column of the tool head's flow type
     CHECK(HighFlowNotices::variant_column_for_type({}, int(nvtStandard)) == -1);
 }
 
+TEST_CASE("The Material settings list only the filament columns the printer reads", "[HighFlow][FlowSelector]")
+{
+    // Tab::update_extruder_variants: the row lists the columns slicing reads; a name the filament lacks reads column 0.
+    auto filament = [](const std::vector<std::string> &variants) {
+        DynamicPrintConfig config;
+        config.set_key_value("filament_extruder_variant", new ConfigOptionStrings(variants));
+        return config;
+    };
+    // Shaped like Bambu PLA Galaxy of the Orca filament library.
+    const DynamicPrintConfig galaxy           = filament({ "Direct Drive Standard", "Direct Drive High Flow", "Direct Drive Extra High Flow",
+                                                           "Bowden Standard", "Bowden High Flow", "Bowden Extra High Flow" });
+    const DynamicPrintConfig two_direct_drive = filament({ "Direct Drive Standard", "Direct Drive High Flow" });
+
+    SECTION("a U1 lists the Direct Drive Standard and High Flow columns it declares") {
+        const std::vector<int> standard(4, int(nvtStandard));
+        CHECK(HighFlowNotices::usable_filament_columns(u1_like_printer({ 0.4, 0.4, 0.4, 0.4 }), standard, galaxy) == std::vector<size_t>{ 0, 1 });
+    }
+    SECTION("a Direct Drive and a Bowden extruder list the columns of their drives and declared flows") {
+        DynamicPrintConfig printer;
+        printer.set_key_value("nozzle_diameter", new ConfigOptionFloats({ 0.4, 0.4 }));
+        printer.set_key_value("extruder_type", new ConfigOptionEnumsGeneric(std::vector<int>{ int(etDirectDrive), int(etBowden) }));
+        printer.set_key_value("extruder_variant_list", new ConfigOptionStrings({ "Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow",
+                                                                                 "Bowden Standard,Bowden High Flow,Bowden E3D High Flow" }));
+        CHECK(HighFlowNotices::usable_filament_columns(printer, { int(nvtStandard), int(nvtStandard) }, galaxy) == std::vector<size_t>{ 0, 1, 3, 4 });
+    }
+    SECTION("a Bowden printer without a variant list lists its Standard column, else column 0") {
+        DynamicPrintConfig bowden;
+        bowden.set_key_value("nozzle_diameter", new ConfigOptionFloats({ 0.4 }));
+        bowden.set_key_value("extruder_type", new ConfigOptionEnumsGeneric(std::vector<int>{ int(etBowden) }));
+        CHECK(HighFlowNotices::usable_filament_columns(bowden, { int(nvtStandard) }, galaxy) == std::vector<size_t>{ 3 });
+        CHECK(HighFlowNotices::usable_filament_columns(bowden, { int(nvtStandard) }, two_direct_drive) == std::vector<size_t>{ 0 });
+    }
+    SECTION("High Flow is listed for an extruder whose nozzle size offers it or that is Hybrid") {
+        // Shaped like the 0.6 mm U1 preset, which declares Standard only; the 0.4 mm size offers High Flow.
+        DynamicPrintConfig printer = u1_like_printer({ 0.6, 0.6 }, "Direct Drive Standard");
+        printer.set_key_value("printer_variant", new ConfigOptionString("0.6"));
+        const auto vendor = offers({ 0.4 });
+        CHECK(HighFlowNotices::usable_filament_columns(printer, { int(nvtStandard), int(nvtStandard) }, two_direct_drive, vendor) == std::vector<size_t>{ 0 });
+        CHECK(HighFlowNotices::usable_filament_columns(printer, { int(nvtStandard), int(nvtHybrid) }, two_direct_drive, vendor) == std::vector<size_t>{ 0, 1 });
+        printer.set_key_value("nozzle_diameter", new ConfigOptionFloats({ 0.6, 0.4 }));
+        CHECK(HighFlowNotices::usable_filament_columns(printer, { int(nvtStandard), int(nvtStandard) }, two_direct_drive, vendor) == std::vector<size_t>{ 0, 1 });
+    }
+    SECTION("an extruder whose nozzle size rules High Flow out lists it only while set to High Flow") {
+        // The 0.4 mm preset declares High Flow; its extruders hold 0.6 mm nozzles, a size that offers none.
+        const DynamicPrintConfig printer = u1_like_printer({ 0.6, 0.6, 0.6, 0.6 });
+        const auto               vendor  = offers({ 0.4 });
+        const std::vector<int>   standard(4, int(nvtStandard));
+        CHECK(HighFlowNotices::usable_filament_columns(printer, standard, two_direct_drive, vendor) == std::vector<size_t>{ 0 });
+        std::vector<int> first_high_flow = standard;
+        first_high_flow[0]               = int(nvtHighFlow);
+        CHECK(HighFlowNotices::usable_filament_columns(printer, first_high_flow, two_direct_drive, vendor) == std::vector<size_t>{ 0, 1 });
+    }
+    SECTION("a printer without extruders lists every column") {
+        CHECK(HighFlowNotices::usable_filament_columns(DynamicPrintConfig(), {}, galaxy) == std::vector<size_t>{ 0, 1, 2, 3, 4, 5 });
+    }
+}
+
 TEST_CASE("A Flow row is hidden, a choice, or ruled out by the nozzle size", "[HighFlow][FlowRow]")
 {
     using HighFlowNotices::FlowRowState;

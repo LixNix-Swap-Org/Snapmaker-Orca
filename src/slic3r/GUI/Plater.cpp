@@ -2029,7 +2029,7 @@ struct Sidebar::priv
     ScalableButton* m_filament_config_icon = nullptr;
     wxPanel*   m_panel_filament_separator = nullptr;
     wxStaticText* m_staticText_filament_settings;
-    wxStaticText* m_staticText_filament_count;
+    wxStaticText* m_staticText_filament_count = nullptr;
     ScalableButton *  m_bpButton_add_filament;
     ScalableButton *  m_bpButton_del_filament;
     ScalableButton *  m_bpButton_ams_filament;
@@ -13721,6 +13721,12 @@ void Sidebar::update_filaments_counter(bool force_layout)
     int  preferred_count     = std::stoi(wxGetApp().app_config->get("filaments_area_preferred_count"));
     bool isShown             = p->m_panel_filament_content->IsShown();
     auto counter             = p->m_staticText_filament_count;
+    // Snapmaker Orca: the sidebar has no filament counter.
+    if (counter == nullptr) {
+        if (force_layout)
+            m_scrolled_sizer->Layout();
+        return;
+    }
 
     counter->SetLabel("(" + std::to_string(current_count) + ")"); // update counter on every change
     if(current_count > preferred_count || !isShown)
@@ -14292,6 +14298,12 @@ bool Sidebar::should_show_SEMM_buttons()
     return cfg.opt_bool("single_extruder_multi_material") || is_bbl_vendor;
 }
 
+// Snapmaker Orca: the filament slot buttons on every printer, as in Snapmaker's app.
+bool Sidebar::should_show_filament_slot_buttons()
+{
+    return true;
+}
+
 void Sidebar::show_SEMM_buttons()
 {
     // ORCA
@@ -14299,7 +14311,7 @@ void Sidebar::show_SEMM_buttons()
         return;
     
     bool is_multi_material = p->combos_filament.size() > 1;
-    bool single_or_bbl     = should_show_SEMM_buttons();
+    bool single_or_bbl     = should_show_filament_slot_buttons();
     bool is_single = single_or_bbl && !is_multi_material; // SINGLE EXTRUDER / BBL WITH 1 MATERIAL
     bool is_multi  = single_or_bbl && is_multi_material;  // MULTI MATERIAL WITH SINGLE EXTRUDER
     bool is_fixed  = !is_single && !is_multi;             // MULTI EXTRUDER / TOOLCHANGER / IDEX WITH FIXED MATERIAL
@@ -14312,7 +14324,8 @@ void Sidebar::show_SEMM_buttons()
         for (auto &c : p->combos_filament)
             c->edit_btn->SetBitmap_("menu_filament");
     }
-    else if (is_single || is_fixed) {
+    // Snapmaker Orca: one filament keeps the menu icon.
+    else if (is_fixed) {
         for (auto &c : p->combos_filament)
             c->edit_btn->SetBitmap_("edit");
     }
@@ -15096,6 +15109,8 @@ struct Plater::priv
 
     void process_validation_warning(StringObjectException const &warning) const;
     void notify_filament_compatibility_after_apply();
+    // Snapmaker Orca: the config of every Print::apply of `plate`, with its filament maps.
+    DynamicPrintConfig plate_print_config(PartPlate *plate);
     bool has_incompatible_mixed_filament_in_use() const;
     bool can_current_plate_be_sliced() const;
 
@@ -17676,7 +17691,13 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             if (!published_config.published && !preset_bundle->is_bbl_vendor() && file_has_flow_types)
                                 if (const auto *types = preset_bundle->project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type"))
                                     project_flow_types = types->values;
+                            // Snapmaker Orca: the project's filament list keeps its count.
+                            Tab *printer_tab = wxGetApp().get_tab(Preset::TYPE_PRINTER);
+                            if (printer_tab != nullptr)
+                                printer_tab->m_keep_filament_count = true;
                             wxGetApp().load_current_presets(false, false);
+                            if (printer_tab != nullptr)
+                                printer_tab->m_keep_filament_count = false;
                             if (const auto *types = preset_bundle->project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
                                 types != nullptr && !project_flow_types.empty() && types->values != project_flow_types) {
                                 const std::vector<int> restored = types->values;
@@ -19627,6 +19648,18 @@ void Plater::priv::process_validation_warnings(const std::vector<StringObjectExc
             process_validation_warning(warning);
 }
 
+DynamicPrintConfig Plater::priv::plate_print_config(PartPlate *plate)
+{
+    PresetBundle *bundle = wxGetApp().preset_bundle;
+    if (plate == nullptr || bundle->get_printer_extruder_count() <= 1)
+        return bundle->full_config_for_print(false);
+    std::vector<int> f_maps        = plate->get_real_filament_maps(bundle->project_config);
+    std::vector<int> f_volume_maps = plate->get_filament_volume_maps();
+    if (f_volume_maps.empty())
+        f_volume_maps = bundle->get_default_nozzle_volume_types_for_filaments(f_maps);
+    return bundle->full_config_for_print(false, f_maps, f_volume_maps);
+}
+
 void Plater::priv::notify_filament_compatibility_after_apply()
 {
     // Snapmaker Orca: filaments in High Flow tool heads, rated at every apply so that the
@@ -19863,26 +19896,20 @@ unsigned int Plater::priv::update_background_process(bool force_validation, bool
     Print::ApplyStatus invalidated;
     const auto& preset_bundle = wxGetApp().preset_bundle;
     if (preset_bundle->get_printer_extruder_count() > 1) {
-        PartPlate* cur_plate = background_process.get_current_plate();
-        std::vector<int> f_maps = cur_plate->get_real_filament_maps(preset_bundle->project_config);
-        std::vector<int> f_volume_maps = cur_plate->get_filament_volume_maps();
-        if (f_volume_maps.empty()) {
-            f_volume_maps = preset_bundle->get_default_nozzle_volume_types_for_filaments(f_maps);
-        }
         // Snapmaker Orca: process speeds follow each extruder's nozzle size (PerHeadProcess.hpp).
-        // A loaded project's record is checked before it is rewritten; every GUI Print::apply
-        // uses full_config_for_print() so all sites apply the same config.
+        // A loaded project's record is checked before it is rewritten; every Print::apply of a plate
+        // uses plate_print_config() so all sites apply the same config.
         q->check_per_head_process_record();
         PerHeadProcess::record_sources(*preset_bundle);
         // Set the device filament info before Print::apply: it compares the payload and invalidates the
         // grouping steps when the AMS material inventory changed, so apply must see it in the same pass.
         background_process.fff_print()->set_extruder_filament_info(get_extruder_filament_info());
-        invalidated = background_process.apply(this->model, preset_bundle->full_config_for_print(false, f_maps, f_volume_maps));
+        invalidated = background_process.apply(this->model, plate_print_config(background_process.get_current_plate()));
     }
     else {
         q->check_per_head_process_record();
         PerHeadProcess::record_sources(*preset_bundle);
-        invalidated = background_process.apply(this->model, preset_bundle->full_config_for_print(false));
+        invalidated = background_process.apply(this->model, plate_print_config(nullptr));
     }
     if (sidebar != nullptr)
         sidebar->update_nozzle_process_hints();
@@ -32353,6 +32380,9 @@ void Plater::on_config_change(const DynamicPrintConfig &config)
             p->head_selector_refresh_pending = false;
             if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT); print_tab != nullptr && print_tab->completed())
                 print_tab->update_extruder_variants(-1, true);
+            // Snapmaker Orca: the Filament tab's row follows the High Flow the nozzle sizes offer.
+            if (Tab *filament_tab = wxGetApp().get_tab(Preset::TYPE_FILAMENT); filament_tab != nullptr && filament_tab->completed())
+                filament_tab->update_extruder_variants(-1, true);
         });
     }
 
@@ -33233,7 +33263,7 @@ void Plater::apply_background_progress()
     int plate_index = p->partplate_list.get_curr_plate_index();
     bool result_valid = part_plate->is_slice_result_valid();
     //always apply the current plate's print
-    Print::ApplyStatus invalidated = p->background_process.apply(this->model(), wxGetApp().preset_bundle->full_config_for_print(true));
+    Print::ApplyStatus invalidated = p->background_process.apply(this->model(), p->plate_print_config(part_plate));
     p->notify_filament_compatibility_after_apply();
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, after apply, invalidated= %3%, previous result_valid %4% ") % __LINE__ % plate_index % invalidated % result_valid;
@@ -33284,7 +33314,7 @@ int Plater::select_plate(int plate_index, bool need_slice)
         part_plate->get_print(&print, &gcode_result, NULL);
 
         //always apply the current plate's print
-        invalidated = p->background_process.apply(this->model(), wxGetApp().preset_bundle->full_config_for_print(true));
+        invalidated = p->background_process.apply(this->model(), p->plate_print_config(part_plate));
         p->notify_filament_compatibility_after_apply();
         bool model_fits, validate_err;
 
@@ -33637,7 +33667,7 @@ int Plater::select_plate_by_hover_id(int hover_id, bool right_click, bool isModi
 
             part_plate->get_print(&print, &gcode_result, NULL);
             //always apply the current plate's print
-            invalidated = p->background_process.apply(this->model(), wxGetApp().preset_bundle->full_config_for_print(true));
+            invalidated = p->background_process.apply(this->model(), p->plate_print_config(part_plate));
             p->notify_filament_compatibility_after_apply();
             bool model_fits, validate_err;
             validate_current_plate(model_fits, validate_err);

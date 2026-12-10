@@ -3533,6 +3533,8 @@ bool PartPlate::check_filament_printable(const DynamicPrintConfig &config, wxStr
         // still reference filament indices beyond the freshly selected printer config. Skip those to
         // avoid an out-of-range access. Matches BambuStudio's guards in the same function.
         const int filament_count = std::min({(int) filament_types.size(), (int) filament_printables.size(), (int) filament_map.size()});
+        const auto *diameters      = dynamic_cast<const ConfigOptionVectorBase *>(config.option("nozzle_diameter"));
+        const size_t extruder_count = diameters != nullptr ? diameters->size() : 2;
         for (auto filament_idx : used_filaments) {
             int filament_id = filament_idx - 1;
             if (filament_id < 0 || filament_id >= filament_count)
@@ -3540,8 +3542,12 @@ bool PartPlate::check_filament_printable(const DynamicPrintConfig &config, wxStr
             std::string filament_type = filament_types[filament_id];
             int filament_printable_status = filament_printables[filament_id];
             int extruder_idx = filament_map[filament_id] - 1;
+            // Snapmaker Orca: without bits past the second extruder, the later extruders print every filament.
+            if (extruder_idx >= 2 && (filament_printable_status >> 2) == 0)
+                continue;
             if (!(filament_printable_status >> extruder_idx & 1)) {
-                error_message = wxString::Format(extruder_idx == 0 ? _L("The left nozzle cannot print %s.") : _L("The right nozzle cannot print %s."),
+                error_message = extruder_count > 2 ? wxString::Format(_L("Extruder %d cannot print %s."), extruder_idx + 1, filament_type) :
+                                wxString::Format(extruder_idx == 0 ? _L("The left nozzle cannot print %s.") : _L("The right nozzle cannot print %s."),
                                                  filament_type);
                 return false;
             }

@@ -112,8 +112,7 @@ Outcome<Done> sync_presets();
 // slot's preset, and the mixed filaments, with the objects on them, move up by one. Returns the new slot's number
 // (1-based).
 // Refuses: filaments_unavailable (a printer of another technology, or a G-code file shown in place of a project, which
-//          has a filament list of its own), one_filament_per_extruder (a printer whose filaments are its extruders,
-//          which shows no + button), too_many_filaments.
+//          has a filament list of its own), too_many_filaments.
 Outcome<int> add_filament_slot();
 
 // What keeps filament slot `slot` (1-based) of a project of `slots` slots, mixed ones among them, from being deleted, or
@@ -140,7 +139,7 @@ struct DeletedFilament
 // list deletes it. A physical filament a mixed filament mixes is deleted as the sidebar deletes it, without a question:
 // the mix keeps a component that is gone and is broken until it is edited (edit_mixed_filament()). Not in the undo
 // history, as none of them is.
-// Refuses: filaments_unavailable, one_filament_per_extruder, the only physical slot (last_filament_slot), a mixed
+// Refuses: filaments_unavailable, the only physical slot (last_filament_slot), a mixed
 //          filament while one physical filament is left, whose list the sidebar then hides (mixed_list_hidden), what
 //          filament_delete_refusal() gives, a merge of a mixed filament (mixed_filament_slot), a merge into a mixed
 //          filament that mixes the slot answered no ahead (mixed_uses_slot, break_mix false) or at its question

@@ -23,7 +23,7 @@ struct Hit
     std::string text;
 };
 
-// Every line of the GUI sources that matches `pattern`.
+// Every line of the GUI sources whose code, without a trailing comment, matches `pattern`.
 std::vector<Hit> gui_lines_matching(const std::regex &pattern)
 {
     std::vector<Hit> hits;
@@ -40,7 +40,7 @@ std::vector<Hit> gui_lines_matching(const std::regex &pattern)
         size_t        number = 0;
         while (std::getline(in, line)) {
             ++number;
-            if (std::regex_search(line, pattern))
+            if (std::regex_search(line.substr(0, line.find("//")), pattern))
                 hits.push_back({it->path().filename().string(), number, line});
         }
     }
@@ -64,11 +64,10 @@ TEST_CASE("Every Print::apply of the GUI is fed by full_config_for_print", "[Per
     INFO(describe(plain));
     CHECK(plain.empty());
 
-    // Expected sites: Plater.cpp (update_background_process x2, load_gcode, apply_background_progress,
-    // select_plate, select_plate_by_hover_id); PartPlate.cpp (loaded slice result, wipe tower footprint).
+    // Plater.cpp: plate_print_config() x2, load_gcode; PartPlate.cpp: loaded slice result, wipe tower footprint.
     const std::vector<Hit> sites = gui_lines_matching(std::regex(R"(full_config_for_print\()"));
     INFO(describe(sites));
-    CHECK(sites.size() >= 8);
+    CHECK(sites.size() >= 5);
     size_t plater = 0, part_plate = 0;
     for (const Hit &hit : sites) {
         if (hit.file == "Plater.cpp")
@@ -76,8 +75,15 @@ TEST_CASE("Every Print::apply of the GUI is fed by full_config_for_print", "[Per
         else if (hit.file == "PartPlate.cpp")
             ++part_plate;
     }
-    CHECK(plater >= 6);
+    CHECK(plater >= 3);
     CHECK(part_plate >= 2);
+
+    // Every plate applies the same config: update_background_process x2, apply_background_progress, select_plate x2.
+    const std::vector<Hit> applies = gui_lines_matching(std::regex(R"(background_process\.apply\()"));
+    INFO(describe(applies));
+    CHECK(applies.size() >= 5);
+    for (const Hit &hit : applies)
+        CHECK(hit.text.find("plate_print_config(") != std::string::npos);
 }
 
 namespace {
@@ -134,4 +140,18 @@ TEST_CASE("A nozzle size or preferred layer height change refreshes the speed se
         }
     }
     CHECK(refreshes);
+}
+
+TEST_CASE("Every plate applies the unexpanded config with its filament maps", "[PerHeadProcess][phs_apply_sites]")
+{
+    const std::string body = function_body(gui_source("Plater.cpp"), "DynamicPrintConfig Plater::priv::plate_print_config(");
+    REQUIRE_FALSE(body.empty());
+    CHECK_FALSE(std::regex_search(body, std::regex(R"(full_config(_secure)?\()")));
+    size_t calls = 0;
+    for (size_t at = body.find("full_config_for_print("); at != std::string::npos; at = body.find("full_config_for_print(", at + 1)) {
+        CHECK(body.compare(at, 27, "full_config_for_print(false") == 0);
+        ++calls;
+    }
+    CHECK(calls >= 2);
+    CHECK(body.find("full_config_for_print(false, f_maps, f_volume_maps") != std::string::npos);
 }

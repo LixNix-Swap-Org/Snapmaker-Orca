@@ -502,8 +502,7 @@ TEST_CASE("A project keeps the High Flow column of an unsaved filament", "[Filam
     CHECK(different_settings_of(project, slot).find("filament_max_volumetric_speed") != std::string::npos);
 
     auto second = project_round_trip(*bundle);
-    // The U1 gets at least one filament slot per extruder.
-    REQUIRE(second->filament_presets.size() == std::max<size_t>(slots.size(), 4));
+    REQUIRE(second->filament_presets.size() == slots.size());
     const Preset *loaded = second->filaments.find_preset(second->filament_presets[slot], false);
     REQUIRE(loaded != nullptr);
     CHECK(texts_of(loaded->config, "filament_extruder_variant") == std::vector<std::string>{STANDARD, HIGH_FLOW});

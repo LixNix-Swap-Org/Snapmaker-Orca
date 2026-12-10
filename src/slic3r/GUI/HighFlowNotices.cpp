@@ -382,6 +382,34 @@ int variant_column_for_type(const std::vector<std::string> &variants, int type)
     return -1;
 }
 
+std::vector<size_t> usable_filament_columns(const DynamicPrintConfig &printer_config, const std::vector<int> &nozzle_volume_types,
+                                            const DynamicPrintConfig &filament_config, const SizeOffersHighFlow &size_offers)
+{
+    const auto  *variants  = filament_config.option<ConfigOptionStrings>("filament_extruder_variant");
+    const auto  *diameters = printer_config.option<ConfigOptionFloats>("nozzle_diameter");
+    const size_t columns   = variants != nullptr ? variants->values.size() : 0;
+    std::vector<bool> read(columns, false);
+    for (size_t head = 0; columns > 0 && diameters != nullptr && head < diameters->values.size(); ++head) {
+        std::vector<int> types = offered_volume_types(printer_config, head, size_offers);
+        // An extruder whose nozzle size rules High Flow out reads it only while still set to it.
+        if (!head_can_use_high_flow(printer_config, head, size_offers))
+            types.erase(std::remove(types.begin(), types.end(), int(nvtHighFlow)), types.end());
+        if (head < nozzle_volume_types.size())
+            types.push_back(nozzle_volume_types[head]);
+        // A Hybrid extruder prints each filament with a Standard or a High Flow nozzle.
+        if (std::find(types.begin(), types.end(), int(nvtHybrid)) != types.end())
+            types.push_back(int(nvtHighFlow));
+        for (int type : types)
+            read[size_t(PresetBundle::get_filament_variant_index(filament_config, printer_config, int(head), NozzleVolumeType(type)))] = true;
+    }
+    const bool          none = std::find(read.begin(), read.end(), true) == read.end();
+    std::vector<size_t> usable;
+    for (size_t column = 0; column < columns; ++column)
+        if (none || read[column])
+            usable.push_back(column);
+    return usable;
+}
+
 bool flow_choice_usable(const DynamicPrintConfig &printer_config, size_t head, const SizeOffersHighFlow &size_offers)
 {
     return !head_offers_high_flow(printer_config, head, size_offers) || head_can_use_high_flow(printer_config, head, size_offers);

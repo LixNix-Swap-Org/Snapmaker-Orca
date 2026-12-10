@@ -597,6 +597,23 @@ struct ScopedLifecycleHook
 
 } // namespace
 
+TEST_CASE("Extruders past the second print every filament whose printable bits do not name them", "[Print][MultiNozzle][Regression]")
+{
+    // Snapmaker Orca: four extruders; filament 0 sets bits for the first two only (Bambu's default 3), filament 1 for the first three.
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_num_extruders(4);
+    config.set_key_value("filament_printable", new ConfigOptionInts{ 3, 7 });
+    Model model;
+    Print print;
+    print.apply(model, config);
+    const std::vector<std::set<int>> unprintable = print.get_physical_unprintable_filaments({ 0, 1 });
+    REQUIRE(unprintable.size() == 4);
+    CHECK(unprintable[2].count(0) == 0);
+    CHECK(unprintable[3].count(0) == 0);
+    CHECK(unprintable[2].count(1) == 0);
+    CHECK(unprintable[3].count(1) == 1);
+}
+
 TEST_CASE("Slicing lifecycle events identify the model", "[Print][LifecycleEvents]")
 {
     struct ObservedEvent {

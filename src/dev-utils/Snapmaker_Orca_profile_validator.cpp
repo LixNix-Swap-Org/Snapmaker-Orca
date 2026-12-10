@@ -517,6 +517,7 @@ int slice_all_printers(const std::string &vendor, const std::string &outdir)
         }
 
         select_printer_default_presets(bundle);          // slice with the printer's shipped process/filament
+        bundle.update_filament_count();
         bundle.update_multi_material_filament_presets();  // size filament_presets to nozzle count
         bundle.update_compatible(PresetSelectCompatibleType::Always);
 
@@ -619,6 +620,7 @@ int slice_all_printers(const std::string &vendor, const std::string &outdir)
             bundle.prints.select_preset_by_name(process, /*force=*/true);
             bundle.filaments.select_preset_by_name(filament, /*force=*/true);
             bundle.filament_presets.assign(1, bundle.filaments.get_selected_preset_name());
+            bundle.update_filament_count();
             bundle.update_multi_material_filament_presets();
             // select_preset_by_name() falls back to another preset, and still returns true, when it cannot select this one.
             if (bundle.prints.get_selected_preset_name() != process || bundle.filaments.get_selected_preset_name() != filament) {

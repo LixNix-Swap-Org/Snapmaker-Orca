@@ -404,13 +404,13 @@ std::optional<Refusal> filament_list_refusal(Plater& plater)
     return std::nullopt;
 }
 
-// Why the + and - buttons and a slot's Delete do not show, or none: they are for a printer that takes several
-// filaments through one extruder (Sidebar::should_show_SEMM_buttons()).
+// Why the + and - buttons and a slot's Delete do not show, or none.
 std::optional<Refusal> slot_buttons_refusal(Plater& plater)
 {
     if (std::optional<Refusal> refusal = filament_list_refusal(plater))
         return refusal;
-    if (!Sidebar::should_show_SEMM_buttons())
+    // Snapmaker Orca: the sidebar shows them on every printer.
+    if (!Sidebar::should_show_filament_slot_buttons())
         return Refusal{RefusalKind::Precondition, "one_filament_per_extruder",
                        L("This printer has one filament per extruder; change the number of extruders in the printer settings.")};
     return std::nullopt;

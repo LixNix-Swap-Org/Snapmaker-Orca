@@ -10863,7 +10863,8 @@ void GUI_App::load_current_presets(bool active_preset_combox/*= false*/, bool ch
             // exactly that on the next start - and losing the project's mixes to it is worse than
             // carrying a filament the printer has no nozzle for until the count is next changed.
             const size_t target = nozzle_diameter->values.size() + preset_bundle->num_mixed_filaments();
-            if (target > preset_bundle->filament_presets.size())
+            // Snapmaker Orca: only an empty list grows, so a filament count the user set stays.
+            if (preset_bundle->filament_presets.empty() && target > preset_bundle->filament_presets.size())
                 preset_bundle->set_num_filaments(target);
         }
     }

@@ -341,6 +341,9 @@ public:
     // 3. propagate changed configuration to the Plater when (m_update_cnt == 0) only
     int                 m_update_cnt = 0;
 
+    // Snapmaker Orca, Printer tab: set while a printer loads with a filament list of its own, which the extruder count sync keeps.
+    bool                m_keep_filament_count = false;
+
 	ModeSwitchButton *m_mode_view = nullptr;
 	ScalableButton* m_mode_icon = nullptr; // ORCA m_static_title replacement
     wxSizer *       m_variant_sizer   = nullptr;
@@ -351,6 +354,8 @@ public:
     // m_flow_entries_updating mutes the selection handler while the entries are rebuilt.
     bool                 m_virtual_flow_entry { false };
     bool                 m_flow_entries_updating { false };
+    // Filament tab: the preset column of each entry of m_variant_combo before the High Flow entry without a column.
+    std::vector<size_t>  m_variant_columns;
     // The line under the Filament tab's selector (TabFilament::update_flow_hint).
     wxBoxSizer *         m_flow_hint_sizer   = nullptr;
     ogStaticText *       m_flow_hint_text    = nullptr;
@@ -626,11 +631,17 @@ public:
     // Snapmaker Orca, Filament tab: the column of the filament preset the fields show and edit,
     // 0 without a variant selector (and under the High Flow entry without a column).
     int                    filament_column() const;
+    // Filament tab: the entry of m_variant_combo showing `column`, -1 when none does.
+    int                    filament_entry(int column) const;
+    // Filament tab: the variant names of the entries that have a column.
+    std::vector<std::string> filament_entry_variants() const;
+    // Filament tab: the columns of `filament_config` the edited printer reads (HighFlowNotices::usable_filament_columns).
+    std::vector<size_t>    usable_columns(const DynamicPrintConfig &filament_config) const;
     // Filament tab: the selected entry is the High Flow entry without a column.
     bool                   filament_virtual_high_flow() const;
     // Filament tab: the edited preset may get High Flow values here: an extruder of the project is
-    // set to High Flow, the material may be printed with it, column 0 is Standard and there is no
-    // High Flow column yet.
+    // set to High Flow, the material may be printed with it, column 0 is Standard, there is no
+    // High Flow column yet and the printer reads the column it adds.
     bool                   flow_entry_offered() const;
     // Snapmaker Orca: the sidebar's nozzle tab of `head` was clicked: the speed selector selects
     // that head, the flow selector the column of `type`.

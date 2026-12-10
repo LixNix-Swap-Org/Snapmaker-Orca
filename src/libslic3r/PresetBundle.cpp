@@ -4301,7 +4301,9 @@ void PresetBundle::update_selections(AppConfig &config)
         this->filament_presets.emplace_back(remove_ini_suffix(f_name));
     }
 
-    update_filament_count();
+    // Snapmaker Orca: a remembered filament list keeps its count.
+    if (!config.has_printer_setting(initial_printer_profile_name, PRESET_FILAMENT_NAME))
+        update_filament_count();
 
     std::vector<std::string> filament_colors;
     auto f_colors = config.get_printer_setting(initial_printer_profile_name, "filament_colors");
@@ -4510,7 +4512,10 @@ void PresetBundle::load_selections(AppConfig &config, const PresetPreferences& p
         this->filament_presets.emplace_back(remove_ini_suffix(f_name));
     }
 
-    update_filament_count();
+    // Snapmaker Orca: a remembered filament list keeps its count on the printer it was remembered for.
+    if (printers.get_selected_preset_name() != initial_printer_profile_name ||
+        !config.has_printer_setting(initial_printer_profile_name, PRESET_FILAMENT_NAME))
+        update_filament_count();
 
     // Load data from AppConfig to ProjectConfig when Studio is initialized.
     std::vector<std::string> filament_colors;
@@ -9603,7 +9608,8 @@ void PresetBundle::update_multi_material_filament_presets(size_t to_delete_filam
     const size_t num_filament_slots = num_filaments;
 
     const size_t min_filaments = min_filament_count();
-    if (min_filaments > num_filaments) { // Verify validity of the current filament presets.
+    // Snapmaker Orca: only an empty list tops up, so a filament count the user set stays.
+    if (min_filaments > num_filaments && num_filaments == 0) { // Verify validity of the current filament presets.
         for (size_t i = 0; i < this->filament_presets.size(); ++i)
             this->filament_presets[i] = this->filaments.find_preset(this->filament_presets[i], true)->name;
         // Append the rest of filament presets.

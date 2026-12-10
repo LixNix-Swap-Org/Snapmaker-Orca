@@ -898,23 +898,26 @@ TEST_CASE("Local reload reconciles filament slots and purge volumes while retain
     LocalReloadFixture f;
     DynamicPrintConfig printer_config(f.bundle.printers.get_selected_preset().config);
     // A tool changer, whose filament slots follow its nozzle count.
-    printer_config.option<ConfigOptionFloats>("nozzle_diameter")->values = {0.4, 0.4};
+    printer_config.option<ConfigOptionFloats>("nozzle_diameter")->values = {0.4, 0.4, 0.4};
     printer_config.option<ConfigOptionBool>("single_extruder_multi_material", true)->value = false;
     write_preset_with_inherits(printer_config, f.directory / PRESET_PRINTER_NAME / "Printer.json", "Printer", "");
+    // Snapmaker Orca: two filaments, fewer than the nozzles, with the purge settings of one filament on one nozzle.
+    f.bundle.filament_presets                                                          = {f.prefix + "Filament", f.prefix + "Filament"};
     f.bundle.project_config.option<ConfigOptionFloats>("flush_volumes_matrix")->values = {0.};
     f.bundle.project_config.option<ConfigOptionFloats>("flush_volumes_vector")->values = {111., 222.};
     f.bundle.project_config.option<ConfigOptionFloats>("flush_multiplier")->values     = {0.75};
-    f.bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values     = {"#123456"};
+    f.bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values     = {"#123456", "#654321"};
     const ConfigOption* colour                                                         = f.bundle.project_config.option("filament_colour");
 
     REQUIRE(f.bundle.reload_local_bundle("", f.id, &f.error));
+    // Snapmaker Orca: a reload keeps the filament count; the purge settings follow the filaments and the nozzles.
     CHECK(f.bundle.filament_presets == std::vector<std::string>{f.prefix + "Filament", f.prefix + "Filament"});
-    check_double_vector(f.bundle.project_config.option<ConfigOptionFloats>("flush_multiplier")->values, {0.75, 1.});
+    check_double_vector(f.bundle.project_config.option<ConfigOptionFloats>("flush_multiplier")->values, {0.75, 1., 1.});
     check_double_vector(f.bundle.project_config.option<ConfigOptionFloats>("flush_volumes_vector")->values, {111., 222., 111., 222.});
     check_double_vector(f.bundle.project_config.option<ConfigOptionFloats>("flush_volumes_matrix")->values,
-                        {0., 333., 333., 0., 0., 333., 333., 0.});
+                        {0., 333., 333., 0., 0., 333., 333., 0., 0., 333., 333., 0.});
     CHECK(f.bundle.project_config.option("filament_colour") == colour);
-    CHECK(f.bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values == std::vector<std::string>{"#123456"});
+    CHECK(f.bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values == std::vector<std::string>{"#123456", "#654321"});
 }
 
 TEST_CASE("Local reload rejects a non-FFF printer selection without changing live presets", "[Preset][Bundle][Regression]")
@@ -2947,29 +2950,54 @@ TEST_CASE("Deleting a filament on a shared-nozzle printer keeps it deleted", "[P
     CHECK(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == 1);
 }
 
-// Each tool of a tool changer carries its own filament, so the filament list never drops below the
-// tool count.
-TEST_CASE("A tool changer keeps a filament for every tool", "[Preset][Bundle]")
+// Snapmaker Orca: only an empty filament list is filled up to the tool count.
+TEST_CASE("A tool changer with an empty filament list gets one filament per tool", "[Preset][Bundle]")
 {
+    const size_t tools = 4;
     PresetBundle bundle;
-    select_multi_nozzle_printer(bundle, 4, false);
-    bundle.filament_presets = { bundle.filaments.get_selected_preset_name() };
+    select_multi_nozzle_printer(bundle, tools, false);
+    bundle.filament_presets.clear();
 
     bundle.update_multi_material_filament_presets();
 
-    CHECK(bundle.filament_presets.size() == 4);
+    CHECK(bundle.filament_presets.size() == tools);
+}
+
+// Snapmaker Orca: three filaments on a four-tool U1, as the printer filament sync or a delete leaves them.
+TEST_CASE("A tool changer keeps a filament count set below its tool count", "[Preset][Bundle][Regression]")
+{
+    const bool   by_delete = GENERATE(false, true);
+    const size_t tools     = 4;
+    const size_t kept      = 3;
+    const size_t last_slot = tools - 1;
+    CAPTURE(by_delete);
+
+    PresetBundle bundle;
+    select_multi_nozzle_printer(bundle, tools, false);
+    bundle.set_num_filaments(unsigned(tools), std::string("#FF0000"));
+    REQUIRE(bundle.filament_presets.size() == tools);
+
+    if (by_delete)
+        bundle.update_num_filaments(unsigned(last_slot));
+    else
+        bundle.set_num_filaments(unsigned(kept), std::string());
+    // Snapmaker Orca: the pass a colour change runs.
+    bundle.update_multi_material_filament_presets();
+
+    CHECK(bundle.filament_presets.size() == kept);
+    CHECK(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == kept);
+    CHECK(bundle.project_config.option<ConfigOptionFloats>("flush_volumes_matrix")->values.size() == kept * kept * tools);
 }
 
 // The app config keeps each printer's filament list. The next start (load_selections) and a switch
-// back to the printer with remember_printer_config on (update_selections) restore it from there: a
-// shared-nozzle printer gets back the one filament it was left with, a tool changer still gets one
-// per tool.
-TEST_CASE("A remembered one-filament list comes back at the printer's minimum length", "[Preset][Bundle]")
+// back to the printer with remember_printer_config on (update_selections) restore it from there.
+// Snapmaker Orca: a tool changer, like a shared-nozzle printer, gets back the one filament it was left with.
+TEST_CASE("A remembered one-filament list comes back as one filament", "[Preset][Bundle]")
 {
     const bool   shared_nozzles = GENERATE(true, false);
     const bool   on_startup     = GENERATE(true, false);
     const size_t nozzle_count   = shared_nozzles ? 2 : 4;
-    const size_t expected       = shared_nozzles ? 1 : nozzle_count;
+    const size_t expected       = 1;
     CAPTURE(shared_nozzles, on_startup);
 
     AppConfig app_config;
@@ -2994,6 +3022,56 @@ TEST_CASE("A remembered one-filament list comes back at the printer's minimum le
 
     CHECK(bundle.filament_presets.size() == expected);
     CHECK(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == expected);
+}
+
+TEST_CASE("A printer without a remembered filament list gets one filament per extruder", "[Preset][Bundle]")
+{
+    const bool   on_startup = GENERATE(true, false);
+    const size_t tools      = 4;
+    CAPTURE(on_startup);
+
+    PresetBundle bundle;
+    select_multi_nozzle_printer(bundle, tools, false);
+    add_inmemory_preset(bundle.filaments, "Test Filament");
+    bundle.filaments.select_preset_by_name("Test Filament", true);
+    AppConfig app_config;
+    app_config.set("presets", PRESET_PRINTER_NAME, bundle.printers.get_selected_preset_name());
+    REQUIRE_FALSE(app_config.has_printer_settings(bundle.printers.get_selected_preset_name()));
+    if (on_startup)
+        bundle.load_selections(app_config);
+    else
+        bundle.update_selections(app_config);
+
+    CHECK(bundle.filament_presets.size() == tools);
+    CHECK(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == tools);
+}
+
+// Snapmaker Orca: the setup wizard selects the printer it installs while the app config still names the printer used before.
+TEST_CASE("A printer the setup wizard selects gets one filament per extruder", "[Preset][Bundle]")
+{
+    const size_t tools = 4;
+    PresetBundle bundle;
+    add_inmemory_preset(bundle.filaments, "Test Filament");
+    add_inmemory_preset(bundle.printers, "Used Printer");
+    Preset &installed = add_inmemory_preset(bundle.printers, "Installed Printer");
+    installed.is_system = true;
+    installed.config.option<ConfigOptionString>("printer_model")->value                       = "TEST-MODEL";
+    installed.config.option<ConfigOptionString>("printer_variant")->value                     = "0.4";
+    installed.config.option<ConfigOptionFloats>("nozzle_diameter", true)->values              = std::vector<double>(tools, 0.4);
+    installed.config.option<ConfigOptionBool>("single_extruder_multi_material", true)->value = false;
+
+    AppConfig app_config;
+    bundle.printers.select_preset_by_name("Used Printer", true);
+    bundle.filaments.select_preset_by_name("Test Filament", true);
+    bundle.filament_presets = { "Test Filament" };
+    bundle.export_selections(app_config);
+    REQUIRE(app_config.has_printer_setting("Used Printer", PRESET_FILAMENT_NAME));
+
+    bundle.load_selections(app_config, { "TEST-MODEL", "0.4" });
+
+    REQUIRE(bundle.printers.get_selected_preset_name() == "Installed Printer");
+    CHECK(bundle.filament_presets.size() == tools);
+    CHECK(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == tools);
 }
 
 // A one-colour print for a shared-nozzle printer, as Bambu Studio saves it for an H2D or X2D, opens
@@ -6149,7 +6227,8 @@ TEST_CASE("The physical filament count is not fooled by a lone filament_presets 
         bundle.set_num_filaments(4u, std::string("#FF0000"));
         bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter", true)->values =
             { 0.4, 0.4, 0.4, 0.4, 0.4 };
-        bundle.update_multi_material_filament_presets();
+        // Snapmaker Orca: the pass tops up an empty list only, so the lone top-up is built directly.
+        bundle.filament_presets.push_back(bundle.filament_presets.back());
 
         REQUIRE(bundle.filament_presets.size() == 5);   // the top-up moved this list on its own
         REQUIRE(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == 4);
@@ -6162,7 +6241,7 @@ TEST_CASE("The physical filament count is not fooled by a lone filament_presets 
             { false, false, false, false, true };
         bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter", true)->values =
             { 0.4, 0.4, 0.4, 0.4, 0.4, 0.4 };
-        bundle.update_multi_material_filament_presets();
+        bundle.filament_presets.push_back(bundle.filament_presets.back());
 
         REQUIRE(bundle.filament_presets.size() == 6);
         REQUIRE(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == 5);
@@ -6180,7 +6259,8 @@ TEST_CASE("New filament colours are placed by array position", "[Preset][Bundle]
     bundle.set_num_filaments(4u, std::string("#FF0000"));
     bundle.printers.get_edited_preset().config.option<ConfigOptionFloats>("nozzle_diameter", true)->values =
         { 0.4, 0.4, 0.4, 0.4, 0.4 };
-    bundle.update_multi_material_filament_presets();
+    // Snapmaker Orca: the pass tops up an empty list only, so the lone top-up is built directly.
+    bundle.filament_presets.push_back(bundle.filament_presets.back());
     REQUIRE(bundle.filament_presets.size() == 5);
     REQUIRE(bundle.project_config.option<ConfigOptionStrings>("filament_colour")->values.size() == 4);
 
@@ -8209,64 +8289,71 @@ TEST_CASE("A multi-toolhead project saved without filament self indices loads ev
     CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_colour")->values == colors);
 }
 
-TEST_CASE("A project with fewer filaments than tools fills every filament slot", "[Preset][Bundle][Regression]")
+TEST_CASE("A project with fewer filaments than tools keeps its filament count", "[Preset][Bundle][Regression]")
 {
     const size_t tool_count = 4;
+    const std::vector<std::string> project_colors = { "#FF0000", "#00FF00" };
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
-    config.opt<ConfigOptionStrings>("filament_colour")->values = { "#FF0000", "#00FF00" };
+    config.opt<ConfigOptionStrings>("filament_colour")->values = project_colors;
     config.opt<ConfigOptionFloats>("nozzle_diameter")->values = std::vector<double>(tool_count, 0.4);
     config.option<ConfigOptionBool>("single_extruder_multi_material")->value = false;
+    // Snapmaker Orca: one value, as Snapmaker's app saves it.
+    config.opt<ConfigOptionFloats>("flush_multiplier")->values = { 1. };
     Preset::normalize(config);
 
     PresetBundle bundle;
     bundle.load_config_model("test.3mf", std::move(config));
 
     const auto &colors = bundle.project_config.opt<ConfigOptionStrings>("filament_colour")->values;
+    REQUIRE(bundle.filament_presets.size() == project_colors.size());
+    CHECK(colors == project_colors);
+    CHECK(bundle.project_config.opt<ConfigOptionFloats>("flush_multiplier")->values.size() == tool_count);
+    CHECK(bundle.project_config.opt<ConfigOptionFloats>("flush_volumes_matrix")->values.size() ==
+          project_colors.size() * project_colors.size() * tool_count);
+}
+
+TEST_CASE("An overwriting AMS sync with two empty tools keeps those slots", "[Preset][Bundle][Regression]")
+{
+    const size_t tool_count = 4;
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.opt<ConfigOptionStrings>("filament_colour")->values = { "#FF0000", "#00FF00", "#0000FF", "#FFFF00" };
+    config.option<ConfigOptionStrings>("filament_colour_type", true)->values = std::vector<std::string>(tool_count, "1");
+    config.opt<ConfigOptionFloats>("nozzle_diameter")->values = std::vector<double>(tool_count, 0.4);
+    config.option<ConfigOptionBool>("single_extruder_multi_material")->value = false;
+    Preset::normalize(config);
+
+    PresetBundle bundle;
+    bundle.load_config_model("test.3mf", std::move(config));
+    const auto &colors = bundle.project_config.opt<ConfigOptionStrings>("filament_colour")->values;
     REQUIRE(bundle.filament_presets.size() == tool_count);
-    REQUIRE(colors.size() == tool_count);
-    CHECK(colors[0] == "#FF0000");
-    CHECK(colors[1] == "#00FF00");
-    CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_colour_type")->values.size() == tool_count);
-    CHECK(bundle.project_config.opt<ConfigOptionStrings>("filament_multi_colour")->values.size() == tool_count);
-    CHECK(bundle.project_config.opt<ConfigOptionInts>("filament_map")->values.size() == tool_count);
 
-    const size_t head_count = bundle.project_config.opt<ConfigOptionFloats>("flush_multiplier")->values.size();
-    CHECK(bundle.project_config.opt<ConfigOptionFloats>("flush_volumes_matrix")->values.size() == colors.size() * colors.size() * head_count);
+    Preset &filament = add_inmemory_preset(bundle.filaments, "Test PLA");
+    filament.filament_id = "GFSL00";
+    filament.config.option<ConfigOptionStrings>("filament_type", true)->values = { "PLA" };
 
-    SECTION("an overwriting sync with two empty tools keeps those slots") {
-        Preset &filament = add_inmemory_preset(bundle.filaments, "Test PLA");
-        filament.filament_id = "GFSL00";
-        filament.config.option<ConfigOptionStrings>("filament_type", true)->values = { "PLA" };
+    auto tray = [](const std::string &filament_id, const std::string &color, const std::string &slot_id, bool placeholder) {
+        DynamicPrintConfig tray_config;
+        tray_config.set_key_value("filament_id", new ConfigOptionStrings{ filament_id });
+        tray_config.set_key_value("filament_colour", new ConfigOptionStrings{ color });
+        tray_config.set_key_value("filament_colour_type", new ConfigOptionStrings{ "1" });
+        tray_config.set_key_value("filament_multi_colour", new ConfigOptionStrings{ color });
+        tray_config.set_key_value("filament_type", new ConfigOptionStrings{ "PLA" });
+        tray_config.set_key_value("ams_id", new ConfigOptionStrings{ "0" });
+        tray_config.set_key_value("slot_id", new ConfigOptionStrings{ slot_id });
+        tray_config.set_key_value("filament_slot_placeholder", new ConfigOptionBools{ placeholder });
+        return tray_config;
+    };
+    bundle.filament_ams_list.emplace(0, tray(filament.filament_id, "#123456", "0", false));
+    bundle.filament_ams_list.emplace(1, tray(filament.filament_id, "#654321", "1", false));
+    bundle.filament_ams_list.emplace(2, tray("", "", "2", true));
+    bundle.filament_ams_list.emplace(3, tray("", "", "3", true));
 
-        auto tray = [](const std::string &filament_id, const std::string &color, const std::string &slot_id, bool placeholder) {
-            DynamicPrintConfig tray_config;
-            tray_config.set_key_value("filament_id", new ConfigOptionStrings{ filament_id });
-            tray_config.set_key_value("filament_colour", new ConfigOptionStrings{ color });
-            tray_config.set_key_value("filament_colour_type", new ConfigOptionStrings{ "1" });
-            tray_config.set_key_value("filament_multi_colour", new ConfigOptionStrings{ color });
-            tray_config.set_key_value("filament_type", new ConfigOptionStrings{ "PLA" });
-            tray_config.set_key_value("ams_id", new ConfigOptionStrings{ "0" });
-            tray_config.set_key_value("slot_id", new ConfigOptionStrings{ slot_id });
-            tray_config.set_key_value("filament_slot_placeholder", new ConfigOptionBools{ placeholder });
-            return tray_config;
-        };
-        bundle.filament_ams_list.emplace(0, tray(filament.filament_id, "#123456", "0", false));
-        bundle.filament_ams_list.emplace(1, tray(filament.filament_id, "#654321", "1", false));
-        bundle.filament_ams_list.emplace(2, tray("", "", "2", true));
-        bundle.filament_ams_list.emplace(3, tray("", "", "3", true));
+    std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
+    std::map<int, AMSMapInfo> maps;
+    MergeFilamentInfo merge_info;
+    CHECK(bundle.sync_ams_list(unknowns, false, maps, false, merge_info) == tool_count);
 
-        std::vector<std::pair<DynamicPrintConfig *, std::string>> unknowns;
-        std::map<int, AMSMapInfo> maps;
-        MergeFilamentInfo merge_info;
-        const std::string kept_color = colors[2];
-        CHECK(bundle.sync_ams_list(unknowns, false, maps, false, merge_info) == tool_count);
-
-        REQUIRE(colors.size() == tool_count);
-        CHECK(colors[0] == "#123456");
-        CHECK(colors[1] == "#654321");
-        CHECK(colors[2] == kept_color);
-        CHECK(colors[3] == kept_color);
-    }
+    CHECK(colors == std::vector<std::string>{ "#123456", "#654321", "#0000FF", "#FFFF00" });
 }
 
 TEST_CASE("A system preset resolves by name from the bundled profiles", "[Preset][Bundle]")

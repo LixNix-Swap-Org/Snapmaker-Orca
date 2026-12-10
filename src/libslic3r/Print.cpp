@@ -6486,6 +6486,9 @@ std::vector<std::set<int>> Print::get_physical_unprintable_filaments(const std::
         int status = m_config.filament_printable.get_at(filament_idx);
         // An int has bits for the first 32 extruders only.
         for (int i = 0; i < std::min(extruder_num, 32); ++i) {
+            // Snapmaker Orca: without bits past the second extruder, the later extruders print every filament.
+            if (i >= 2 && (status >> 2) == 0)
+                break;
             if (!(status >> i & 1)) {
                 return i;
             }

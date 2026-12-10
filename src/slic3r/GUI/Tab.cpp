@@ -1408,13 +1408,8 @@ void Tab::update_extruder_switch_colors()
         return;
     }
 
-    auto options = generate_extruder_options();
-
     // Snapmaker Orca: the High Flow entry without a column has no values to colour.
-    size_t colored = options.size();
-    if (m_variant_combo != nullptr && m_virtual_flow_entry)
-        if (const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant"); variants != nullptr)
-            colored = std::min(colored, variants->size());
+    const size_t colored = m_variant_combo != nullptr ? m_variant_columns.size() : generate_extruder_options().size();
 
     std::vector<PageShp> pages_to_check;
     if (m_active_page) {
@@ -1434,7 +1429,8 @@ void Tab::update_extruder_switch_colors()
         bool sys_extruder = true;
         bool modified_extruder = false;
         if (!pages_to_check.empty())
-            check_extruder_options_status((int) switch_index, sys_extruder, modified_extruder, pages_to_check);
+            check_extruder_options_status(m_variant_combo != nullptr ? int(m_variant_columns[switch_index]) : int(switch_index), sys_extruder, modified_extruder,
+                                          pages_to_check);
         // no matching page: clear the flag so the tag doesn't keep a stale color
 
         if (m_extruder_switch) m_extruder_switch->SetModified(switch_index, modified_extruder);
@@ -1621,8 +1617,9 @@ void Tab::update_changed_tree_ui()
                 }
             }
             if (page->title() == "Speed" || page->title() == "Quality" || page->title() == "Motion ability" || page->title() == "Filament" || page->title() == "Setting Overrides" || page->title() == "Multimaterial" || is_printer_extruder_page(page.get())) {
-                auto options = generate_extruder_options();
-                for (size_t switch_index = 0; switch_index < options.size(); ++switch_index) {
+                // Snapmaker Orca: a filament page counts every column, shown or not.
+                const size_t entries = m_variant_combo != nullptr ? filament_variants(*m_config).size() : generate_extruder_options().size();
+                for (size_t switch_index = 0; switch_index < entries; ++switch_index) {
                     std::vector<PageShp> pages_to_check = { page };
                     check_extruder_options_status(switch_index, sys_page, modified_page, pages_to_check);
                 }
@@ -1699,6 +1696,9 @@ void Tab::on_roll_back_value(const bool to_sys /*= true*/)
         PerHeadProcess::narrow(*m_config);
         switch_excluder(-1, false);
     }
+    // Snapmaker Orca: High Flow stays selected when the revert drops the column it showed.
+    const auto *filament_tab = dynamic_cast<const TabFilament *>(this);
+    const bool  high_flow    = filament_tab != nullptr && filament_tab->high_flow_selected();
     // Snapmaker Orca: a filament drops the columns its system preset lacks (High Flow values added here).
     if (to_sys && m_type == Preset::TYPE_FILAMENT && m_config != nullptr)
         if (const Preset *parent = m_presets->get_selected_preset_parent();
@@ -1738,6 +1738,12 @@ void Tab::on_roll_back_value(const bool to_sys /*= true*/)
 
     // BBS: restore all pages in preset
     m_presets->discard_current_changes();
+    // Snapmaker Orca: the Filament row follows the columns of the restored preset.
+    if (m_variant_combo != nullptr) {
+        update_extruder_variants(-1, false);
+        if (high_flow)
+            select_flow_column(NozzleVolumeType::nvtHighFlow);
+    }
 
     m_postpone_update_ui = false;
     if (m_head_selector)
@@ -2891,7 +2897,7 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         const auto  *nozzle_diameter = dynamic_cast<const ConfigOptionFloats *>(m_config->option("nozzle_diameter"));
         const size_t nozzle_count    = (nozzle_diameter != nullptr) ? nozzle_diameter->values.size() : 0;
         auto        *bundle          = wxGetApp().preset_bundle;
-        if (nozzle_count > 0) {
+        if (nozzle_count > 0 && !m_keep_filament_count) {
             Sidebar &sidebar  = wxGetApp().plater()->sidebar();
             size_t   physical = bundle->num_physical_filaments();
             // Snapmaker Orca: the U1 keeps the filament slots it already has when the extruder
@@ -7285,10 +7291,11 @@ bool TabFilament::create_high_flow_column()
     // The entries now name the column; no reload, a field may be in the middle of its write.
     m_flow_entries_updating = true;
     update_extruder_variants(-1, false);
-    if (column >= 0 && column != m_variant_combo->GetSelection())
-        m_variant_combo->SetSelection(column);
+    const int entry = filament_entry(column);
+    if (entry >= 0 && entry != m_variant_combo->GetSelection())
+        m_variant_combo->SetSelection(entry);
     m_flow_entries_updating = false;
-    switch_excluder(column, false);
+    switch_excluder(entry, false);
     update_dirty();
     if (Plater *plater = wxGetApp().plater(); plater != nullptr)
         plater->check_high_flow_filaments();
@@ -7392,7 +7399,7 @@ void TabFilament::update_flow_hint()
         m_flow_hint_action = FlowHintAction::Create;
     } else if (high_flow_selected()) {
         text = _L("Only the fields on lines with the extruder icon have their own High Flow values; greyed fields are shared with Standard.");
-    } else if (filament_flow_column(*m_config, NozzleVolumeType::nvtHighFlow) >= 0) {
+    } else if (filament_entry(filament_flow_column(*m_config, NozzleVolumeType::nvtHighFlow)) >= 0) {
         // Against the saved preset; an unsaved High Flow column compares with the saved preset widened
         // by a copy of its Standard column.
         DynamicPrintConfig saved_storage;
@@ -9952,8 +9959,14 @@ bool Tab::select_preset(
         on_presets_changed();
     } else {
         BOOST_LOG_TRIVIAL(info) << boost::format("successfully delete, will update compatibility");
-        if (current_dirty)
+        if (current_dirty) {
             m_presets->discard_current_changes();
+            // Snapmaker Orca: discarding a lower extruder count refills the filament list it shortened.
+            if (auto *printer = dynamic_cast<TabPrinter *>(this); printer != nullptr)
+                if (const auto *nozzles = m_config->option<ConfigOptionFloats>("nozzle_diameter");
+                    nozzles != nullptr && nozzles->size() > printer->m_extruders_count)
+                    printer->sync_extruders_count();
+        }
 
         const bool is_selected = m_presets->select_preset_by_name(preset_name, false) || delete_current;
         assert(m_presets->get_edited_preset().name == preset_name || ! is_selected);
@@ -10029,6 +10042,9 @@ bool Tab::select_preset(
                     oldFlushVolumesVector = flushVector->values;
 
                 m_preset_bundle->update_selections(*wxGetApp().app_config);
+                // Snapmaker Orca: the per-filament arrays take the carried-over count.
+                if (m_preset_bundle->filament_presets.size() != oldFilamentCount)
+                    m_preset_bundle->set_num_filaments(unsigned(oldFilamentCount), std::string());
 
                 m_preset_bundle->filament_presets = oldFilamentPresets;
 
@@ -10065,6 +10081,7 @@ bool Tab::select_preset(
                 // Non-U1 printers keep the default behaviour.
                 m_preset_bundle->update_selections(*wxGetApp().app_config);
                 wxGetApp().plater()->sidebar().on_filament_count_change(m_preset_bundle->filament_presets.size());
+                m_keep_filament_count = true;
             }
             const size_t filament_count = m_preset_bundle->filament_presets.size();
             // Model paint and filament assignments past the new count must survive, so switching back restores them.
@@ -10079,6 +10096,7 @@ bool Tab::select_preset(
             if (Plater *plater = wxGetApp().plater(); plater != nullptr)
                 plater->show_nozzle_follow_notice(plater->follow_nozzle_sizes({}, Plater::FollowReason::PrinterPreset));
         load_current_preset();
+        m_keep_filament_count = false;
 
         // Wait for the settings dialog to close; its edits are still provisional.
         if (printer_tab && is_selected) {
@@ -11610,22 +11628,23 @@ void Tab::update_extruder_variants(int extruder_id, bool reload)
         } // not the speed selector
         m_head_selection_by_program = false;
     } else if (m_variant_combo) {
-        const int selection = m_variant_combo->GetSelection();
-        auto      options   = generate_extruder_options();
-        m_virtual_flow_entry = flow_entry_offered();
+        // Snapmaker Orca: the rebuilt row keeps its column, or High Flow under the High Flow entry without a column.
+        const bool virtual_high_flow = filament_virtual_high_flow();
+        const int  column            = filament_column();
+        m_variant_columns            = usable_columns(*m_config);
+        m_virtual_flow_entry         = flow_entry_offered();
+        auto options                 = generate_extruder_options();
         m_variant_combo->SetOptions(options);
         int item_n = options.empty() ? 0 : options.size();
         int h_pad  = item_n > 6 ? 6 : (item_n > 4 ? 8 : (item_n > 2 ? 20 : 36));
         m_variant_combo->SetButtonPadding(wxSize(h_pad, 3));
 
-        int shown = selection < 0 || selection >= (int) options.size() ? 0 : selection;
-        // Snapmaker Orca: the High Flow entry without a column is selected by select_flow_column
-        // (and by a click) only; a rebuild that would land on it shows Standard.
-        const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
-        if (m_virtual_flow_entry && variants != nullptr && shown == int(variants->size()))
-            shown = 0;
+        int entry = virtual_high_flow ? HighFlowNotices::variant_column_for_type(filament_entry_variants(), int(NozzleVolumeType::nvtHighFlow)) :
+                                        filament_entry(column);
+        if (entry < 0 && virtual_high_flow && m_virtual_flow_entry)
+            entry = int(m_variant_columns.size());
         if (!options.empty())
-            m_variant_combo->SetSelection(shown);
+            m_variant_combo->SetSelection(std::max(0, entry));
 
         m_variant_combo->Enable(options.size() > 1);
 
@@ -11655,24 +11674,23 @@ void Tab::update_extruder_variants(int extruder_id, bool reload)
 void Tab::select_flow_column(NozzleVolumeType type)
 {
     if (m_variant_combo != nullptr) {
-        const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
-        if (variants == nullptr)
+        if (m_config->option<ConfigOptionStrings>("filament_extruder_variant") == nullptr)
             return;
-        int column = HighFlowNotices::variant_column_for_type(variants->values, int(type));
+        int entry = HighFlowNotices::variant_column_for_type(filament_entry_variants(), int(type));
         // Snapmaker Orca: a High Flow extruder opens a preset without High Flow values on the
         // High Flow entry without a column.
-        if (column < 0 && type == NozzleVolumeType::nvtHighFlow && m_virtual_flow_entry)
-            column = int(variants->size());
+        if (entry < 0 && type == NozzleVolumeType::nvtHighFlow && m_virtual_flow_entry)
+            entry = int(m_variant_columns.size());
         auto *filament = dynamic_cast<TabFilament *>(this);
-        if (column < 0 || column >= int(m_variant_combo->GetCount()) || column == m_variant_combo->GetSelection()) {
+        if (entry < 0 || entry >= int(m_variant_combo->GetCount()) || entry == m_variant_combo->GetSelection()) {
             // The slot may have changed: the hint follows it.
             if (filament != nullptr)
                 filament->update_flow_hint();
             return;
         }
-        m_variant_combo->SetSelection(column);
+        m_variant_combo->SetSelection(entry);
         // What the selection event of the combo does: switch_excluder reloads the page.
-        switch_excluder(column);
+        switch_excluder(entry);
         return;
     }
     if (m_extruder_switch == nullptr || m_flow_selector_types.empty() || !m_extruder_switch->IsThisEnabled())
@@ -11694,10 +11712,7 @@ void Tab::select_flow_column(NozzleVolumeType type)
 
 bool Tab::filament_virtual_high_flow() const
 {
-    if (m_variant_combo == nullptr || m_config == nullptr || !m_virtual_flow_entry)
-        return false;
-    const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
-    return variants != nullptr && m_variant_combo->GetSelection() == int(variants->size());
+    return m_variant_combo != nullptr && m_virtual_flow_entry && m_variant_combo->GetSelection() == int(m_variant_columns.size());
 }
 
 bool Tab::flow_entry_offered() const
@@ -11712,6 +11727,12 @@ bool Tab::flow_entry_offered() const
     // by a 0.4 mm High Flow extruder.
     if (!NozzleFilament::fits_high_flow_extruder(*m_preset_bundle, m_presets->get_edited_preset()))
         return false;
+    // The column it adds must be one the printer reads.
+    DynamicPrintConfig widened;
+    widened.set_key_value("filament_extruder_variant", new ConfigOptionStrings(variants));
+    const std::vector<size_t> read = filament_add_flow_column(widened, NozzleVolumeType::nvtHighFlow) ? usable_columns(widened) : std::vector<size_t>();
+    if (std::find(read.begin(), read.end(), variants.size()) == read.end())
+        return false;
     return edited_filament_high_flow_compat(*m_presets, *m_config).level != HighFlowCompat::CompatibilityLevel::Unsupported;
 }
 
@@ -11720,9 +11741,36 @@ int Tab::filament_column() const
     if (m_variant_combo == nullptr || m_config == nullptr)
         return 0;
     const auto *variants  = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
-    const int   columns   = variants != nullptr ? int(variants->size()) : 1;
     const int   selection = m_variant_combo->GetSelection();
-    return selection < 0 || selection >= columns ? 0 : selection;
+    if (variants == nullptr || selection < 0 || selection >= int(m_variant_columns.size()) || m_variant_columns[size_t(selection)] >= variants->size())
+        return 0;
+    return int(m_variant_columns[size_t(selection)]);
+}
+
+int Tab::filament_entry(int column) const
+{
+    if (column < 0)
+        return -1;
+    const auto found = std::find(m_variant_columns.begin(), m_variant_columns.end(), size_t(column));
+    return found == m_variant_columns.end() ? -1 : int(found - m_variant_columns.begin());
+}
+
+std::vector<std::string> Tab::filament_entry_variants() const
+{
+    std::vector<std::string> names;
+    const auto *variants = m_config != nullptr ? m_config->option<ConfigOptionStrings>("filament_extruder_variant") : nullptr;
+    for (size_t column : m_variant_columns)
+        if (variants != nullptr && column < variants->values.size())
+            names.emplace_back(variants->values[column]);
+    return names;
+}
+
+std::vector<size_t> Tab::usable_columns(const DynamicPrintConfig &filament_config) const
+{
+    const auto *types = m_preset_bundle->project_config.option<ConfigOptionEnumsGeneric>("nozzle_volume_type");
+    return HighFlowNotices::usable_filament_columns(m_preset_bundle->printers.get_edited_preset().config,
+                                                    types != nullptr ? types->values : std::vector<int>(), filament_config,
+                                                    HighFlowNotices::size_offers_high_flow(*m_preset_bundle));
 }
 
 void Tab::select_tool_head(size_t head, NozzleVolumeType type)
@@ -12020,14 +12068,14 @@ std::vector<wxString> Tab::generate_extruder_options()
         if (!variants)
             return options;
 
-        // Snapmaker Orca: the drive is left out when every column names the same one, so the two
+        // Snapmaker Orca: the drive is left out when every entry names the same one, so the two
         // columns of a Snapmaker filament read "Standard" / "High Flow". The High Flow entry
         // without a column (flow_entry_offered) follows the columns.
-        std::vector<std::string> names = variants->values;
-        if (flow_entry_offered())
-            names.emplace_back(get_extruder_variant_string(boost::starts_with(names.front(), "Bowden") ? etBowden : etDirectDrive, nvtHighFlow));
-        for (size_t column = 0; column < names.size(); ++column) {
-            const HighFlowNotices::VariantName name = HighFlowNotices::variant_column_label(names, column);
+        std::vector<std::string> names = filament_entry_variants();
+        if (m_virtual_flow_entry && !variants->values.empty())
+            names.emplace_back(get_extruder_variant_string(boost::starts_with(variants->values.front(), "Bowden") ? etBowden : etDirectDrive, nvtHighFlow));
+        for (size_t entry = 0; entry < names.size(); ++entry) {
+            const HighFlowNotices::VariantName name = HighFlowNotices::variant_column_label(names, entry);
             if (name.drive.empty() || name.volume_type.empty())
                 options.push_back(_L(name.drive.empty() ? name.volume_type : name.drive));
             else
@@ -12226,7 +12274,7 @@ bool Tab::extruder_sync_enabled()
     // Orca: a filament copies between its nozzle variants, and the printer's Extruder page between any extruders.
     if (m_variant_combo)
         // Snapmaker Orca: the High Flow entry without a column neither holds values nor takes them.
-        return m_variant_combo->IsThisEnabled() && !filament_virtual_high_flow() && m_config != nullptr && filament_variants(*m_config).size() > 1;
+        return m_variant_combo->IsThisEnabled() && !filament_virtual_high_flow() && m_variant_columns.size() > 1;
     if (is_printer_extruder_page(m_active_page))
         return m_preset_bundle->get_printer_extruder_count() >= 2;
     return m_extruder_switch_variants && !get_extruder_sync_targets(get_current_active_extruder()).empty();
@@ -12247,9 +12295,9 @@ void Tab::update_variant_sizer_visibility()
     m_main_sizer->Show(m_variant_sizer, show);
     if (m_extruder_sync)
         m_extruder_sync->Enable(extruder_sync_enabled());
-    // Snapmaker Orca, Filament tab: the copy shows once the preset has two columns.
+    // Snapmaker Orca, Filament tab: the copy shows once the row has two columns.
     if (m_variant_combo != nullptr && m_extruder_sync_box != nullptr)
-        m_extruder_sync_box->Show(show && m_config != nullptr && filament_variants(*m_config).size() > 1);
+        m_extruder_sync_box->Show(show && m_variant_columns.size() > 1);
     // Snapmaker Orca: the sync button and the flow toggle follow the shown row.
     show_extruder_sync();
     show_flow_toggle();
@@ -12402,7 +12450,7 @@ void Tab::sync_excluder()
     const int          stride    = m_active_page->title().StartsWith("Motion ability") ? 2 : 1;
     const Preset::Type base_type = m_type >= Preset::TYPE_COUNT ? Preset::TYPE_PRINT : m_type;
     const auto        *extruders = m_preset_bundle->printers.get_edited_preset().config.option<ConfigOptionEnumsGeneric>("extruder_type");
-    const int          source    = m_variant_combo ? std::max(0, m_variant_combo->GetSelection()) : get_current_active_extruder();
+    const int          source    = m_variant_combo ? filament_column() : get_current_active_extruder();
     const NozzleVolumeType active_nozzle = m_variant_combo ? NozzleVolumeType::nvtStandard : get_actual_nozzle_volume_type(source);
     const std::vector<int> targets       = m_variant_combo ? std::vector<int>() : get_extruder_sync_targets(source);
     auto position = [&](const std::string &key, int column) -> int {
@@ -12421,9 +12469,8 @@ void Tab::sync_excluder()
     // Extruders, or a filament's nozzle variants, in order.
     std::vector<int> columns;
     if (m_variant_combo) {
-        const auto *variants = m_config->option<ConfigOptionStrings>("filament_extruder_variant");
-        for (int variant = 0; variants != nullptr && variant < int(variants->size()); ++variant)
-            columns.push_back(variant);
+        for (size_t column : m_variant_columns)
+            columns.push_back(int(column));
     } else if (extruder_page) {
         for (int extruder = 0; extruder < m_preset_bundle->get_printer_extruder_count(); ++extruder)
             columns.push_back(extruder);
@@ -12494,7 +12541,7 @@ void Tab::sync_excluder()
     // Orca: the columns are named by this tab's switch tags.
     const std::vector<wxString> tags = generate_extruder_options();
     auto tag_name = [&](int column) {
-        const size_t tag = m_variant_combo ? size_t(column) : size_t(calculate_selection_index_for_extruder(column, active_nozzle));
+        const size_t tag = m_variant_combo ? size_t(filament_entry(column)) : size_t(calculate_selection_index_for_extruder(column, active_nozzle));
         return tag < tags.size() ? tags[tag] : format_wxstr(_L("E%1%"), column + 1);
     };
     // A Bambu dual-nozzle printer's message names its nozzles within a sentence; the others use the tags.

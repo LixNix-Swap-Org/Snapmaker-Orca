@@ -139,6 +139,10 @@ int flow_selector_index(const std::vector<int> &types, int type);
 // whose name ends in the name of `type` (split_variant_name), e.g. "Direct Drive High Flow"; -1 if none.
 int variant_column_for_type(const std::vector<std::string> &variants, int type);
 
+// The filament columns slicing reads on some extruder of the printer, in order; all of them without extruders.
+std::vector<size_t> usable_filament_columns(const DynamicPrintConfig &printer_config, const std::vector<int> &nozzle_volume_types,
+                                            const DynamicPrintConfig &filament_config, const SizeOffersHighFlow &size_offers = {});
+
 // A variant name as the presets spell it, "Direct Drive High Flow", in its two parts. A name
 // without a known volume type splits at its last blank; one without a blank is all drive.
 struct VariantName
