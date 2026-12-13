@@ -648,7 +648,7 @@ public:
     // Snapmaker Orca: the config every GUI Print::apply site uses: full_config(apply_extruder, maps...) without the
     // values set for another nozzle size. When PerHeadProcess::active and a head prints with another process preset,
     // the process columns are composed per head on the unexpanded config. `sources` receives what each head prints with.
-    // With filament_nozzle_scaling, flow values are scaled per slot into `scalings`; `filament_map_mode`: the plate's.
+    // Every slot is rated into `scalings`; flow values are scaled only with filament_nozzle_scaling. `filament_map_mode`: the plate's.
     DynamicPrintConfig          full_config_for_print(bool apply_extruder = true, std::optional<std::vector<int>> filament_maps = std::nullopt,
                                                       std::optional<std::vector<int>> filament_volume_maps = std::nullopt,
                                                       std::vector<PerHeadProcess::Source> *sources = nullptr,

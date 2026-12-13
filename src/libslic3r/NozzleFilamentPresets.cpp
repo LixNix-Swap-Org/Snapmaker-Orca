@@ -203,10 +203,11 @@ const Preset* version_for(const PresetCollection &filaments, const Preset &syste
 
 double preset_nozzle_size(const PresetBundle &bundle, const Preset &filament)
 {
-    const Preset *system = system_ancestor(bundle.filaments, filament);
-    if (system == nullptr)
-        return 0.;
-    const auto *list = system->config.option<ConfigOptionStrings>("compatible_printers");
+    const auto *list = filament.config.option<ConfigOptionStrings>("compatible_printers");
+    if (list == nullptr || list->values.empty()) {
+        const Preset *system = system_ancestor(bundle.filaments, filament);
+        list                 = system != nullptr ? system->config.option<ConfigOptionStrings>("compatible_printers") : nullptr;
+    }
     if (list == nullptr || list->values.empty())
         return 0.;
     double size = 0.;
@@ -346,6 +347,21 @@ std::string printer_to_pin(const PresetBundle &bundle, int slot)
             return machine->name;
     }
     return bundle.printers.get_selected_preset_base().name;
+}
+
+std::string extruder_to_pin(const PresetBundle &bundle, const Preset &source, int slot)
+{
+    if (slot < 0)
+        return {};
+    const State st = state(bundle);
+    if (!st.rule_on)
+        return {};
+    const Preset *machine = st.machine_of(size_t(slot));
+    if (machine == nullptr)
+        machine = &bundle.printers.get_edited_preset();
+    if (fits(bundle, source, *machine))
+        return {};
+    return printer_to_pin(bundle, slot);
 }
 
 bool fits_high_flow_extruder(const PresetBundle &bundle, const Preset &filament)

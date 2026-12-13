@@ -2532,13 +2532,7 @@ void PreferencesDialog::create_items()
     auto item_filament_nozzle_scaling = create_item_checkbox(_L("Scale filaments for other nozzle sizes"),
         _L("If enabled, filaments without a profile for an extruder's nozzle size slice with volumetric speeds and pressure advance scaled to it."),
         "filament_nozzle_scaling", wxEmptyString, wxEmptyString,
-        [this](bool new_val, bool) {
-            if (!new_val)
-                return false;
-            MessageDialog dialog(this, _L("Filaments without a profile for the nozzle size will slice with scaled values. They should normally work but may need tuning."),
-                                 _L("Scale filaments for other nozzle sizes"), wxICON_INFORMATION | wxOK | wxCANCEL | wxCENTRE);
-            return dialog.ShowModal() == wxID_OK;
-        });
+        [this](bool new_val, bool) { return new_val && wxGetApp().confirm_filament_nozzle_scaling(this); });
     g_sizer->Add(item_filament_nozzle_scaling);
 
     // prevent burst calling on keyboard / spin events

@@ -10487,6 +10487,9 @@ void GUI_App::update_filament_follows_nozzle()
     // replaces a preset a slot may not hold at all.
     if (enabled && plater_ != nullptr)
         plater_->follow_nozzle_sizes_and_notify(Plater::FollowReason::Preference);
+    // The next apply rates the slots for their notices under the new setting.
+    if (plater_ != nullptr)
+        plater_->schedule_background_process();
 }
 
 void GUI_App::update_process_follows_nozzle()
@@ -10516,6 +10519,28 @@ void GUI_App::update_filament_nozzle_scaling()
     preset_bundle->filament_nozzle_scaling = enabled;
     if (plater_ != nullptr)
         plater_->schedule_background_process();
+}
+
+bool GUI_App::confirm_filament_nozzle_scaling(wxWindow *parent)
+{
+    MessageDialog dialog(parent, _L("Filaments without a profile for the nozzle size will slice with scaled values. They should normally work but may need tuning."),
+                         _L("Scale filaments for other nozzle sizes"), wxICON_INFORMATION | wxOK | wxCANCEL | wxCENTRE);
+    return dialog.ShowModal() == wxID_OK;
+}
+
+void GUI_App::enable_filament_nozzle_scaling()
+{
+    static bool asking = false;
+    if (asking || is_closing() || mainframe == nullptr || app_config == nullptr || app_config->get_bool("filament_nozzle_scaling"))
+        return;
+    asking            = true;
+    const bool accept = confirm_filament_nozzle_scaling(mainframe);
+    asking            = false;
+    if (!accept || is_closing())
+        return;
+    app_config->set_bool("filament_nozzle_scaling", true);
+    app_config->save();
+    update_filament_nozzle_scaling();
 }
 
 void GUI_App::open_preferences() { open_preferences(PreferencesTab::General); }

@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 
 namespace Slic3r { namespace NozzleFilament {
@@ -294,19 +293,33 @@ const Preset *size_version(const PresetBundle &bundle, const Preset &filament, c
     return version;
 }
 
-bool fiber_filled(const std::string &filament_type, const std::string &name)
+bool filled_filament(const std::string &filament_type, const std::string &name)
 {
+    static const std::array<const char *, 3> marks { "CF", "GF", "WOOD" };
     const std::string type = boost::algorithm::to_upper_copy(filament_type);
-    if (type.find("CF") != std::string::npos || type.find("GF") != std::string::npos)
-        return true;
-    const std::string words = boost::algorithm::to_upper_copy(name.substr(0, name.find('@')));
-    for (const char *mark : { "CF", "GF" })
-        for (size_t at = words.find(mark); at != std::string::npos; at = words.find(mark, at + 1)) {
-            const bool letter_before = at > 0 && std::isalpha(static_cast<unsigned char>(words[at - 1]));
-            const bool letter_after  = at + 2 < words.size() && std::isalpha(static_cast<unsigned char>(words[at + 2]));
-            if (!letter_before && !letter_after)
-                return true;
+    for (const char *mark : marks)
+        if (type.find(mark) != std::string::npos)
+            return true;
+    // "R": recycled ("PETG-rCF").
+    static const std::set<std::string> polymers { "R", "PA", "PAHT", "PPA", "PPS", "PP", "PCTG", "PC", "PE", "PET", "PETG", "PLA", "ABS", "ASA", "TPU" };
+    const std::string words  = boost::algorithm::to_upper_copy(name.substr(0, name.find('@')));
+    auto              letter = [](char c) { return c >= 'A' && c <= 'Z'; };
+    for (size_t at = 0; at < words.size();) {
+        if (!letter(words[at])) {
+            ++at;
+            continue;
         }
+        size_t end = at;
+        while (end < words.size() && letter(words[end]))
+            ++end;
+        const std::string run = words.substr(at, end - at);
+        at                    = end;
+        if (std::find(marks.begin(), marks.end(), run) != marks.end())
+            return true;
+        if (run.size() > 2 && (boost::algorithm::ends_with(run, "CF") || boost::algorithm::ends_with(run, "GF")) &&
+            polymers.count(run.substr(0, run.size() - 2)) != 0)
+            return true;
+    }
     return false;
 }
 
@@ -356,15 +369,36 @@ bool scale_filament_config(DynamicPrintConfig &filament, double from, double to,
 
 SlotScaling slot_scaling(const PresetBundle &bundle, const State &heads, const Preset &filament, size_t head, double nozzle_size)
 {
-    const Preset &machine = extruder_machine(bundle, heads, head, nozzle_size);
-    const double  from    = scaling_source_size(bundle, filament, machine, nozzle_size);
-    if (from <= 0. || size_version(bundle, filament, machine, nozzle_size) != nullptr)
-        return {};
-    const auto *types = filament.config.option<ConfigOptionStrings>("filament_type");
-    SlotScaling out { from, nozzle_size, user_set_columns(bundle, filament),
-                      fiber_filled(types != nullptr && !types->values.empty() ? types->values.front() : std::string(), filament.name) };
-    DynamicPrintConfig values = scaled_values(filament.config);
-    return scale_filament_config(values, out.from, out.to, out.kept) ? out : SlotScaling();
+    SlotScaling out;
+    out.to = nozzle_size;
+    const Preset &machine    = extruder_machine(bundle, heads, head, nozzle_size);
+    auto          first_type = [](const Preset &preset) {
+        const auto *types = preset.config.option<ConfigOptionStrings>("filament_type");
+        return types != nullptr && !types->values.empty() ? types->values.front() : std::string();
+    };
+    const std::string type     = first_type(filament);
+    const Preset     *ancestor = saved_system_ancestor(bundle, filament);
+    // A maker's fiber or wood profile made for exactly this size is exempt.
+    const bool maker_made = ancestor != nullptr && filled_filament(first_type(*ancestor), ancestor->name) &&
+                            same_size(preset_nozzle_size(bundle, *ancestor), nozzle_size);
+    out.filled = nozzle_size < reference_nozzle_size - EPSILON &&
+                 (filled_filament(type, filament.name) || (ancestor != nullptr && filled_filament(type, ancestor->name))) && !maker_made;
+
+    const double from = scaling_source_size(bundle, filament, machine, nozzle_size);
+    if (from <= 0.)
+        return out;
+    const double pinned = preset_nozzle_size(bundle, filament);
+    out.made_for        = restricts_printers(ancestor != nullptr ? *ancestor : filament) ? (pinned > 0. ? pinned : from) : 0.;
+    out.version         = size_version(bundle, filament, machine, nozzle_size) != nullptr;
+    out.kept            = user_set_columns(bundle, filament);
+    DynamicPrintConfig values  = scaled_values(filament.config);
+    const bool         changes = scale_filament_config(values, from, nozzle_size, out.kept);
+    const bool         follow  = bundle.nozzle_filament_enabled && heads.rule_on;
+    // Where presets follow the nozzle size, a user preset is the user's own only on extruders it fits.
+    const bool own = !filament.is_system && !filament.is_default && (!follow || fits(bundle, filament, machine));
+    out.unadapted = out.made_for > 0. && !same_size(out.made_for, nozzle_size) && changes && !own;
+    out.from      = !out.version && changes ? from : 0.;
+    return out;
 }
 
 std::vector<SlotScaling> slot_scalings(const PresetBundle &bundle, const DynamicPrintConfig &full, const std::vector<const Preset *> &slot_presets,
@@ -391,14 +425,20 @@ std::vector<SlotScaling> slot_scalings(const PresetBundle &bundle, const Dynamic
         heads = filament_heads(slot_presets.size(), sizes.size(), filament_maps, binding, master);
     }
 
-    const State heads_state = head_state(bundle);
+    const State   heads_state = head_state(bundle);
+    const bool    follow      = bundle.nozzle_filament_enabled && heads_state.rule_on;
+    const Preset &printer     = bundle.printers.get_edited_preset();
     for (size_t slot = 0; slot < slot_presets.size(); ++slot) {
         const Preset *preset = slot_presets[slot];
         const size_t  head   = heads[slot];
         if (preset == nullptr || head >= sizes.size() || bundle.is_mixed_filament(slot))
             continue;
         out[slot] = slot_scaling(bundle, heads_state, *preset, head, sizes[head]);
-        if (out[slot].from <= 0.)
+        // Printed by another extruder than the follow rule assigns: left to the plate map notice.
+        if (const Preset *assigned = heads_state.machine_of(slot);
+            follow && &extruder_machine(bundle, heads_state, head, sizes[head]) != (assigned != nullptr ? assigned : &printer))
+            out[slot].unadapted = false;
+        if (out[slot].from <= 0. || !bundle.filament_nozzle_scaling)
             continue;
         size_t kept = 0;
         for (const auto &[key, columns] : out[slot].kept)

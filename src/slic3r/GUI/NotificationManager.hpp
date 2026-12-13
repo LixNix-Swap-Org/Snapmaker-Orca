@@ -210,8 +210,10 @@ enum class NotificationType
     SMNozzleFilamentPlateMap,
     // Snapmaker Orca: slots slicing with scaled values (Plater::check_filament_nozzle_scaling()).
     SMFilamentNozzleScaling,
-    // Snapmaker Orca: carbon or glass fiber filaments scaled below 0.4 mm, same check.
-    SMScaledFiberFilament,
+    // Snapmaker Orca: fiber or wood filaments on nozzles below 0.4 mm (Plater::check_filament_nozzle_scaling()).
+    SMFilledFilamentSmallNozzle,
+    // Snapmaker Orca: slots on presets made for another nozzle size that are not scaled, same check.
+    SMFilamentOtherNozzle,
     // Snapmaker Orca: plate/nozzle advice of Plater::notify_filament_compatibility_after_apply,
     // re-issued after every apply. Own type, so closing it leaves other notifications alone;
     // several texts at once (m_multiple_types).

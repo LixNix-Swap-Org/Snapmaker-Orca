@@ -14685,7 +14685,10 @@ struct Plater::priv
     // Snapmaker Orca: each slot's scaling at the last apply and its notices (check_filament_nozzle_scaling()).
     std::vector<NozzleFilament::SlotScaling> filament_scalings;
     std::string                              filament_scaling_last_text;
-    std::string                              fiber_scaling_last_text;
+    std::string                              filled_filament_last_text;
+    std::string                              other_nozzle_last_text;
+    // Snapmaker Orca: the slots SMNozzleFilamentMismatch names (check_nozzle_filament_versions()).
+    std::vector<bool>                        nozzle_filament_switching;
     // Set when a project's config is loaded into the presets; the first apply that follows compares
     // the loaded per tool head process record and clears it (check_per_head_process_record()).
     bool                per_head_process_check_pending { false };
@@ -19672,7 +19675,7 @@ void Plater::priv::notify_filament_compatibility_after_apply()
     q->check_high_flow_filaments();
     // Snapmaker Orca: filaments on presets made for another nozzle size than their tool head.
     q->check_nozzle_filament_versions();
-    // Snapmaker Orca: filaments that slice with values scaled to their nozzle size.
+    // Snapmaker Orca: scaled filaments, fiber or wood ones on small nozzles and unscaled ones made for another nozzle size.
     q->check_filament_nozzle_scaling();
 
     if (printer_technology != ptFFF)
@@ -25178,7 +25181,9 @@ int Plater::new_project(Ops::Prompts prompts, bool silent, const wxString& proje
     p->nozzle_filament_last_text.clear();
     p->nozzle_filament_plate_last_text.clear();
     p->filament_scaling_last_text.clear();
-    p->fiber_scaling_last_text.clear();
+    p->filled_filament_last_text.clear();
+    p->other_nozzle_last_text.clear();
+    p->filament_scalings.clear();
     p->per_head_process_check_pending = false;
     // Snapmaker Orca: the process preset and the speeds flow chosen per tool head and the record
     // of what printed belong to the project that ends here (libslic3r/PerHeadProcess.hpp).
@@ -25332,6 +25337,16 @@ void Plater::load_project(wxString const& filename2,
         get_notification_manager()->close_notification_of_type(NotificationType::PlaterError);
         get_notification_manager()->close_notification_of_type(NotificationType::PlaterWarning);
         p->high_flow_last_warning_texts.clear(); // closed with the other plater warnings
+        // Snapmaker Orca: the nozzle size notices are issued anew for the loaded project.
+        for (NotificationType type : {NotificationType::SMNozzleFilamentMismatch, NotificationType::SMNozzleFilamentPlateMap, NotificationType::SMFilamentNozzleScaling,
+                                      NotificationType::SMFilledFilamentSmallNozzle, NotificationType::SMFilamentOtherNozzle})
+            get_notification_manager()->close_notification_of_type(type);
+        p->nozzle_filament_last_text.clear();
+        p->nozzle_filament_plate_last_text.clear();
+        p->filament_scaling_last_text.clear();
+        p->filled_filament_last_text.clear();
+        p->other_nozzle_last_text.clear();
+        p->filament_scalings.clear();
         get_notification_manager()->close_notification_of_type(NotificationType::SlicingError);
         get_notification_manager()->close_notification_of_type(NotificationType::SlicingSeriousWarning);
         get_notification_manager()->close_notification_of_type(NotificationType::SlicingWarning);
@@ -35338,15 +35353,16 @@ static void apply_nozzle_follow_targets(const std::vector<NozzleFilament::SlotTa
                 continue;
             const bool tab_holds_changes = tab->current_preset_is_dirty();
             const auto keeper            = std::find(bundle->filament_presets.begin(), bundle->filament_presets.end(), target->from);
-            if (!tab_holds_changes)
-                tab->select_preset(target->to);
-            else if (keeper != bundle->filament_presets.end())
-                sidebar.set_editing_filament(int(keeper - bundle->filament_presets.begin()));
-            else
+            if (tab_holds_changes) {
                 // Unsaved changes nobody keeps cannot occur (such a slot is not switched, see
                 // NozzleFilament::Reason::DirtyKept); should they, the tab stays where it is
                 // and stops writing into the slot.
-                sidebar.set_editing_filament(-1);
+                const int rebound = keeper != bundle->filament_presets.end() ? int(keeper - bundle->filament_presets.begin()) : -1;
+                sidebar.set_editing_filament(rebound);
+                if (TabPresetComboBox *combo = tab->get_combo_box())
+                    combo->set_filament_idx(rebound);
+            } else
+                tab->select_preset(target->to);
             break;
         }
 
@@ -35617,6 +35633,7 @@ void Plater::check_nozzle_filament_versions()
     std::string                             text, plate_text;
     size_t                                  count = 0;
     std::vector<NozzleFilament::SlotTarget> targets;
+    p->nozzle_filament_switching.assign(bundle->filament_presets.size(), false);
     if (p->printer_technology == ptFFF && !only_gcode_mode()) {
         // Empty unless the rule applies to the printer.
         targets = bundle->nozzle_filament_targets({});
@@ -35627,6 +35644,8 @@ void Plater::check_nozzle_filament_versions()
             if (target.switches()) {
                 slots += (slots.empty() ? "" : ", ") + std::to_string(target.slot + 1);
                 ++count;
+                if (target.slot < p->nozzle_filament_switching.size())
+                    p->nozzle_filament_switching[target.slot] = true;
             }
         if (count == 1)
             text = GUI::format(_u8L("Filament %1% uses a preset made for another nozzle size than the nozzle that prints it."), slots);
@@ -35688,36 +35707,50 @@ void Plater::check_filament_nozzle_scaling()
     NotificationManager *nm = get_notification_manager();
     if (nm == nullptr)
         return;
-    std::string text, fiber_text;
+    std::string text, filled_text, other_text;
+    bool        offer_scaling = false;
     if (p->printer_technology == ptFFF && !only_gcode_mode()) {
-        std::string slots, fiber_slots;
-        size_t      count = 0, fibers = 0;
-        double      to = 0., fiber_to = 0.;
+        std::string slots, filled_slots, other_slots;
+        size_t      count = 0, filled = 0, others = 0;
+        double      to = 0., filled_to = 0., other_made_for = 0., other_to = 0.;
+        auto        add = [](std::string &list, size_t slot) { list += (list.empty() ? "" : ", ") + std::to_string(slot + 1); };
         for (size_t slot = 0; slot < p->filament_scalings.size(); ++slot) {
             const NozzleFilament::SlotScaling &scaling = p->filament_scalings[slot];
-            if (scaling.from <= 0.)
-                continue;
-            const std::string number = std::to_string(slot + 1);
-            if (scaling.fiber && scaling.to < NozzleFilament::reference_nozzle_size - EPSILON) {
-                fiber_slots += (fiber_slots.empty() ? "" : ", ") + number;
-                fiber_to = scaling.to;
-                ++fibers;
-                continue;
+            if (scaling.filled) {
+                add(filled_slots, slot);
+                filled_to = scaling.to;
+                ++filled;
+            } else if (scaling.from > 0.) {
+                add(slots, slot);
+                to = scaling.to;
+                ++count;
+            } else if (scaling.unadapted && !(slot < p->nozzle_filament_switching.size() && p->nozzle_filament_switching[slot])) {
+                add(other_slots, slot);
+                other_made_for = scaling.made_for;
+                other_to       = scaling.to;
+                offer_scaling |= !scaling.version;
+                ++others;
             }
-            slots += (slots.empty() ? "" : ", ") + number;
-            to = scaling.to;
-            ++count;
         }
+        offer_scaling = offer_scaling && !wxGetApp().app_config->get_bool("filament_nozzle_scaling");
         if (count == 1)
             text = GUI::format(_u8L("Filament %1% uses values scaled to the %2% mm nozzle. They should normally work but may need tuning."), slots, to);
         else if (count > 1)
             text = GUI::format(_u8L("Filaments %1% use values scaled to their nozzle sizes. They should normally work but may need tuning."), slots);
-        if (fibers == 1)
-            fiber_text = GUI::format(_u8L("Filament %1% is a carbon or glass fiber filament and will likely not work on the %2% mm nozzle."), fiber_slots,
-                                     fiber_to);
-        else if (fibers > 1)
-            fiber_text = GUI::format(_u8L("Filaments %1% are carbon or glass fiber filaments and will likely not work on nozzles below 0.4 mm."),
-                                     fiber_slots);
+        if (filled == 1)
+            filled_text = GUI::format(_u8L("Filament %1% contains fibers or wood and will likely not work on the %2% mm nozzle."), filled_slots, filled_to);
+        else if (filled > 1)
+            filled_text = GUI::format(_u8L("Filaments %1% contain fibers or wood and will likely not work on nozzles below 0.4 mm."), filled_slots);
+        if (others == 1)
+            other_text = offer_scaling ?
+                GUI::format(_u8L("Filament %1% uses a preset made for a %2% mm nozzle on the %3% mm nozzle. Create your own preset or turn on scaling."),
+                            other_slots, other_made_for, other_to) :
+                GUI::format(_u8L("Filament %1% uses a preset made for a %2% mm nozzle on the %3% mm nozzle. Create your own preset."), other_slots,
+                            other_made_for, other_to);
+        else if (others > 1)
+            other_text = offer_scaling ?
+                GUI::format(_u8L("Filaments %1% use presets made for other nozzle sizes. Create your own presets or turn on scaling."), other_slots) :
+                GUI::format(_u8L("Filaments %1% use presets made for other nozzle sizes. Create your own presets."), other_slots);
     }
     if (text.empty())
         nm->close_notification_of_type(NotificationType::SMFilamentNozzleScaling);
@@ -35726,13 +35759,28 @@ void Plater::check_filament_nozzle_scaling()
         nm->push_info_notification(NotificationType::SMFilamentNozzleScaling, text);
     }
     p->filament_scaling_last_text = text;
-    if (fiber_text.empty())
-        nm->close_notification_of_type(NotificationType::SMScaledFiberFilament);
-    else if (fiber_text != p->fiber_scaling_last_text) {
-        nm->close_notification_of_type(NotificationType::SMScaledFiberFilament);
-        nm->push_notification(NotificationType::SMScaledFiberFilament, NotificationManager::NotificationLevel::WarningNotificationLevel, fiber_text);
+    if (filled_text.empty())
+        nm->close_notification_of_type(NotificationType::SMFilledFilamentSmallNozzle);
+    else if (filled_text != p->filled_filament_last_text) {
+        nm->close_notification_of_type(NotificationType::SMFilledFilamentSmallNozzle);
+        nm->push_notification(NotificationType::SMFilledFilamentSmallNozzle, NotificationManager::NotificationLevel::WarningNotificationLevel, filled_text);
     }
-    p->fiber_scaling_last_text = fiber_text;
+    p->filled_filament_last_text = filled_text;
+    if (other_text.empty())
+        nm->close_notification_of_type(NotificationType::SMFilamentOtherNozzle);
+    else if (other_text != p->other_nozzle_last_text) {
+        nm->close_notification_of_type(NotificationType::SMFilamentOtherNozzle);
+        if (offer_scaling)
+            // Runs while the canvas renders: it only posts; false keeps the notice if the user cancels.
+            nm->push_notification(NotificationType::SMFilamentOtherNozzle, NotificationManager::NotificationLevel::WarningNotificationLevel, other_text,
+                                  _u8L("Turn on scaling"), [](wxEvtHandler *) {
+                                      wxGetApp().CallAfter([] { wxGetApp().enable_filament_nozzle_scaling(); });
+                                      return false;
+                                  });
+        else
+            nm->push_notification(NotificationType::SMFilamentOtherNozzle, NotificationManager::NotificationLevel::WarningNotificationLevel, other_text);
+    }
+    p->other_nozzle_last_text = other_text;
 }
 
 void Plater::check_per_head_process_record()

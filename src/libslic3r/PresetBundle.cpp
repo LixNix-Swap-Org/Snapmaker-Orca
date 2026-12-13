@@ -6445,10 +6445,10 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
         //BBS: update filament config related with variants
         DynamicPrintConfig filament_config = this->filaments.get_edited_preset().config;
         repair_filament_copy(filament_config, this->filaments.get_edited_preset().name);
-        if (for_print && this->filament_nozzle_scaling) {
+        if (for_print && (this->filament_nozzle_scaling || scalings_out != nullptr)) {
             auto scaling = NozzleFilament::slot_scalings(*this, out, { &this->filaments.get_edited_preset() }, filament_maps, filament_map_mode);
             for (NozzleFilament::SlotScaling &slot : scaling)
-                if (!NozzleFilament::scale_filament_config(filament_config, slot.from, slot.to, slot.kept))
+                if (!this->filament_nozzle_scaling || !NozzleFilament::scale_filament_config(filament_config, slot.from, slot.to, slot.kept))
                     slot.from = 0.;
             if (scalings_out != nullptr)
                 *scalings_out = std::move(scaling);
@@ -6544,16 +6544,18 @@ DynamicPrintConfig PresetBundle::full_fff_config(bool apply_extruder, std::optio
             different_settings.emplace_back(different_filament_settings);
         }
 
-        // Snapmaker Orca: NozzleFilamentScaling.hpp.
+        // Snapmaker Orca: NozzleFilamentScaling.hpp; rated for the caller, scaled only with the preference.
         std::vector<NozzleFilament::SlotScaling> scalings;
-        if (for_print && this->filament_nozzle_scaling)
+        if (for_print && (this->filament_nozzle_scaling || scalings_out != nullptr))
             scalings = NozzleFilament::slot_scalings(*this, out, filament_presets, filament_maps, filament_map_mode);
         std::vector<DynamicPrintConfig> filament_temp_configs;
         filament_temp_configs.resize(num_filaments);
         for (size_t i = 0; i < num_filaments; ++i) {
             filament_temp_configs[i] = *(filament_configs[i]);
             repair_filament_copy(filament_temp_configs[i], filament_presets[i]->name);
-            if (i < scalings.size() && !NozzleFilament::scale_filament_config(filament_temp_configs[i], scalings[i].from, scalings[i].to, scalings[i].kept))
+            if (i < scalings.size() &&
+                (!this->filament_nozzle_scaling ||
+                 !NozzleFilament::scale_filament_config(filament_temp_configs[i], scalings[i].from, scalings[i].to, scalings[i].kept)))
                 scalings[i].from = 0.;
             // Orca: a multi-variant filament resolves its variants on a single-variant printer too.
             if (apply_extruder && ((extruder_count > 1) || different_extruder || filament_temp_configs[i].has_multi_variant_filament()))

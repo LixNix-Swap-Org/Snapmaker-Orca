@@ -94,8 +94,8 @@ bool restricts_printers(const Preset &preset);
 // `machine`. nullptr when no member or two members (logged) serve it, or without a family.
 const Preset* version_for(const PresetCollection &filaments, const Preset &system_preset, const Preset &machine);
 
-// The nozzle size a filament preset is pinned to: "printer_variant" of the machine presets its
-// system ancestor lists, when they agree. 0 when the preset pins no single size.
+// The nozzle size a filament preset is pinned to: "printer_variant" of the machine presets it lists,
+// else its system ancestor lists, when they agree. 0 when the preset pins no single size.
 double preset_nozzle_size(const PresetBundle &bundle, const Preset &filament);
 
 // Combo label with the size first ("0.6 mm · Generic PLA") so a narrow combo cuts the name, not
@@ -118,6 +118,8 @@ std::vector<const Preset*> user_children(const PresetBundle &bundle, const Prese
 // Printer a user filament saved from an unrestricted system filament is pinned to ("compatible_printers"):
 // the machine preset of slot `slot`'s head when its nozzle size differs, else the printer preset's parent.
 std::string printer_to_pin(const PresetBundle &bundle, int slot);
+// The machine preset of `slot`'s extruder when presets follow the nozzle size and `source` does not fit it; else empty.
+std::string extruder_to_pin(const PresetBundle &bundle, const Preset &source, int slot);
 
 // `filament` may print on an extruder set to High Flow ("nozzle_volume_type" of the project): fits() with
 // the machine preset of that extruder (head_state()), the edited printer preset for one without.

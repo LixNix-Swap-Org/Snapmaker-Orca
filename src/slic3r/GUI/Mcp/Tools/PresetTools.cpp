@@ -1706,14 +1706,24 @@ std::string edit_filament_slot(int slot)
     const std::string& name   = bundle.filament_presets[size_t(slot - 1)];
     const std::string  before = bundle.filaments.get_edited_preset().name;
     Tab*               tab    = wxGetApp().get_tab(Preset::TYPE_FILAMENT);
-    if (tab == nullptr || before == name)
+    if (tab == nullptr)
         return {};
+    // Snapmaker Orca: bound to the slot as Sidebar::edit_filament() binds; an open edit that shows the preset stays.
+    Sidebar&  sidebar = ui_plater().sidebar();
+    const int editing = sidebar.editing_filament();
+    if (before == name && editing >= 0)
+        return {};
+    sidebar.set_editing_filament(-1);
     // The filament tab edits one preset at a time; the normal switch asks about its unsaved changes.
-    if (!tab->select_preset(name))
+    if (before != name && !tab->select_preset(name)) {
+        sidebar.set_editing_filament(editing);
         throw ToolFailure("Switching the filament tab to \"" + name + "\" was cancelled");
+    }
     if (TabPresetComboBox* combo = tab->get_combo_box())
         combo->set_filament_idx(slot - 1);
-    return before;
+    if (editing >= 0)
+        sidebar.set_editing_filament(slot - 1);
+    return before == name ? std::string() : before;
 }
 
 std::string to_config_string(const json& v, const std::string& key)

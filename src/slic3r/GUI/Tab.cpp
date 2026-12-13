@@ -7475,6 +7475,25 @@ void TabFilament::on_flow_hint_button()
         plater->check_high_flow_filaments();
 }
 
+// Snapmaker Orca: the slot the Filament tab edits; -1 once that slot holds another preset than the tab.
+static int bound_filament_slot(const PresetBundle &bundle, const PresetCollection &filaments, const TabPresetComboBox *combo)
+{
+    const int slot = combo != nullptr ? combo->get_filament_idx() : -1;
+    return slot >= 0 && size_t(slot) < bundle.filament_presets.size() && bundle.filament_presets[size_t(slot)] == filaments.get_selected_preset_name() ?
+               slot : -1;
+}
+
+// Snapmaker Orca: NozzleFilament::extruder_to_pin() for the edited preset, unless the user edited its printer list or condition.
+static std::string pinned_to_extruder(const PresetBundle &bundle, const PresetCollection &filaments, int slot)
+{
+    const std::vector<std::string> dirty = filaments.current_dirty_options();
+    if (std::find_if(dirty.begin(), dirty.end(), [](const std::string &key) {
+            return key == "compatible_printers" || key == "compatible_printers_condition";
+        }) != dirty.end())
+        return {};
+    return NozzleFilament::extruder_to_pin(bundle, filaments.get_edited_preset(), slot);
+}
+
 wxString TabFilament::high_flow_save_info() const
 {
     const Preset             &saved     = m_presets->get_selected_preset();
@@ -7496,7 +7515,7 @@ wxString TabFilament::high_flow_save_info() const
         return {};
     wxString info;
     if (saved.is_system) {
-        const int     slot    = m_presets_choice != nullptr ? m_presets_choice->get_filament_idx() : -1;
+        const int     slot    = bound_filament_slot(*m_preset_bundle, *m_presets, m_presets_choice);
         // The nozzle size of the machine preset the new preset is pinned to: only slots on extruders of
         // that size switch to it (NozzleFilament::slots_to_switch).
         std::string size_text;
@@ -7504,8 +7523,9 @@ wxString TabFilament::high_flow_save_info() const
             if (const auto *variant = pinned->config.option<ConfigOptionString>("printer_variant");
                 variant != nullptr && NozzleFilament::parse_nozzle_size(variant->value) > 0.)
                 size_text = variant->value;
-        const auto *compatible = saved.config.option<ConfigOptionStrings>("compatible_printers");
-        if (size_text.empty() || (compatible != nullptr && !compatible->values.empty()))
+        const auto *compatible  = saved.config.option<ConfigOptionStrings>("compatible_printers");
+        const bool  to_extruder = !pinned_to_extruder(*m_preset_bundle, *m_presets, slot).empty();
+        if (size_text.empty() || (!to_extruder && compatible != nullptr && !compatible->values.empty()))
             // TRN %1% is a system filament preset
             info = format_wxstr(_L("%1% stays unchanged. The new preset holds its Standard values and your High Flow values. Slots that use %1% switch to the new preset."), saved.name);
         else
@@ -10704,6 +10724,12 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     // Saving under the name of another existing preset replaces it with a preset made afresh, as a new name does.
     const bool made_afresh = !exist_preset || name != curr_preset_name;
 
+    // Snapmaker Orca: a copy of a filament preset that does not fit the slot's extruder is made for that extruder.
+    const int slot = m_presets->type() == Preset::TYPE_FILAMENT ? bound_filament_slot(*m_preset_bundle, *m_presets, m_presets_choice) : -1;
+    if (m_presets->type() == Preset::TYPE_FILAMENT && made_afresh)
+        if (const std::string extruder = pinned_to_extruder(*m_preset_bundle, *m_presets, slot); !extruder.empty())
+            m_config->option<ConfigOptionStrings>("compatible_printers", true)->values = { extruder };
+
     // Orca: check if compatible_printers exists and is not empty, set it to the current printer if it is empty
     // Ensures that custom filaments based on system are not accidentally allowed for all printers
     // Can still be set for all after creation
@@ -10712,8 +10738,7 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     if (m_presets->type() == Preset::TYPE_FILAMENT && made_afresh && edited_preset.is_system) {
         ConfigOptionStrings* compatible_printers = m_config->option<ConfigOptionStrings>("compatible_printers");
         if (compatible_printers && compatible_printers->values.empty())
-            compatible_printers->values.push_back(
-                NozzleFilament::printer_to_pin(*m_preset_bundle, m_presets_choice != nullptr ? m_presets_choice->get_filament_idx() : -1));
+            compatible_printers->values.push_back(NozzleFilament::printer_to_pin(*m_preset_bundle, slot));
     }
 
     // Save the preset into Slic3r::data_dir / presets / section_name / preset_name.json
@@ -10740,6 +10765,11 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     }
     new_preset->save_info();
 
+    // Snapmaker Orca: taken before on_presets_changed() writes the new preset into the edited slot; none fitting: every slot.
+    std::vector<size_t> switched_slots;
+    if (made_afresh && m_type == Preset::TYPE_FILAMENT)
+        switched_slots = NozzleFilament::slots_to_switch(*m_preset_bundle, curr_preset_name, *new_preset);
+
     // Mark the print & filament enabled if they are compatible with the currently selected preset.
     // If saving the preset changes compatibility with other presets, keep the now incompatible dependent presets selected, however with a "red flag" icon showing that they are no more compatible.
     m_preset_bundle->update_compatible(PresetSelectCompatibleType::Never);
@@ -10750,14 +10780,12 @@ bool Tab::save_preset(std::string name /*= ""*/, bool detach, bool save_to_proje
     on_presets_changed();
 
     //BBS if create a new prset name, preset changed from preset name to new preset name
-    if (made_afresh) {
-        // Snapmaker Orca: a new filament preset takes over the slots whose extruder it fits (a copy pinned
-        // to the 0.4 mm machine leaves the 0.6 mm slots alone); fitting none, every slot of the old preset.
-        std::vector<size_t> slots;
-        if (m_type == Preset::TYPE_FILAMENT)
-            slots = NozzleFilament::slots_to_switch(*m_preset_bundle, curr_preset_name, *new_preset);
-        wxGetApp().plater()->sidebar().update_presets_from_to(m_type, curr_preset_name, new_preset->name, slots.empty() ? nullptr : &slots);
-    }
+    if (made_afresh)
+        wxGetApp().plater()->sidebar().update_presets_from_to(m_type, curr_preset_name, new_preset->name,
+                                                              switched_slots.empty() ? nullptr : &switched_slots);
+    // Snapmaker Orca: applied as a picked filament is, so the slots' notices follow the new preset.
+    if (made_afresh && m_type == Preset::TYPE_FILAMENT)
+        wxGetApp().plater()->on_config_change(m_preset_bundle->full_config());
 
     // If current profile is saved, "delete preset" button have to be enabled
     m_btn_delete_preset->Show();

@@ -27,9 +27,10 @@ const char *const PLA_02        = "Generic PLA @U1 0.2 nozzle";
 const char *const PLA_04        = "Generic PLA @U1 0.4 nozzle";
 const char *const PLA_06        = "Generic PLA @U1 0.6 nozzle";
 const char *const PLA_08        = "Generic PLA @U1 0.8 nozzle";
-// A PLA with a U1 profile for 0.4 mm only, and a carbon fiber one with none for 0.2 mm.
+// A PLA with a U1 profile for 0.4 mm only, and a carbon fiber one and a wood one with none for 0.2 mm.
 const char *const ONLY_04       = "Polymaker General PLA Family @U1 0.4 nozzle";
 const char *const PLA_CF_04     = "Snapmaker PLA-CF @U1 0.4 nozzle";
+const char *const WOOD_04       = "Snapmaker PLA Wood @U1 0.4 nozzle";
 
 std::unique_ptr<PresetBundle> load_snapmaker_bundle()
 {
@@ -57,6 +58,32 @@ void select_u1(PresetBundle &bundle, const std::vector<double> &head_sizes, cons
     bundle.project_config.option<ConfigOptionInts>("filament_map", true)->values = std::vector<int>(slots.size(), 1);
     bundle.project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = fmmAutoForFlush;
     bundle.filament_nozzle_scaling = true;
+}
+
+// A user preset made from `parent`, pinned to `printers`.
+void add_user_filament(PresetBundle &bundle, const std::string &name, const std::string &parent, const std::vector<std::string> &printers)
+{
+    DynamicPrintConfig config = filament(bundle, parent).config;
+    config.option<ConfigOptionString>("inherits", true)->value              = parent;
+    config.option<ConfigOptionStrings>("compatible_printers", true)->values = printers;
+    bundle.filaments.load_preset(std::string(), name, std::move(config), /*select=*/false).is_visible = true;
+}
+
+// A system preset of the filament library with the values of `source` that restricts no printer.
+void add_library_filament(PresetBundle &bundle, const std::string &name, const std::string &source)
+{
+    static VendorProfile library = [] {
+        VendorProfile v(PresetBundle::ORCA_FILAMENT_LIBRARY);
+        v.name = PresetBundle::ORCA_FILAMENT_LIBRARY;
+        return v;
+    }();
+    DynamicPrintConfig config = filament(bundle, source).config;
+    config.option<ConfigOptionStrings>("compatible_printers", true)->values.clear();
+    config.option<ConfigOptionString>("compatible_printers_condition", true)->value.clear();
+    Preset &preset    = bundle.filaments.load_preset(std::string(), name, std::move(config), false);
+    preset.is_visible = true;
+    preset.is_system  = true;
+    preset.vendor     = &library;
 }
 
 // The U1 machine preset of the nozzle size spelled `size` ("0.2").
@@ -233,7 +260,7 @@ TEST_CASE("A filament on a nozzle its preset was not made for slices with scaled
         CHECK_THAT(scalings[slot].from, WithinAbs(sizes[slot] == 0.4 ? 0. : 0.4, 1e-12));
         if (sizes[slot] != 0.4)
             CHECK_THAT(scalings[slot].to, WithinAbs(sizes[slot], 1e-12));
-        CHECK_FALSE(scalings[slot].fiber);
+        CHECK_FALSE(scalings[slot].filled);
     }
     CHECK(slot_value(printed, "filament_max_volumetric_speed", 1) < speed);
     CHECK(slot_value(printed, "pressure_advance", 1) > pa);
@@ -299,16 +326,16 @@ TEST_CASE("Only the nozzle sizes the maker has no profile for are scaled", "[Noz
     CHECK_THAT(scalings[0].from, WithinAbs(0., 1e-12));
     CHECK_THAT(scalings[1].from, WithinAbs(0.4, 1e-12));
     CHECK_THAT(scalings[1].to, WithinAbs(0.2, 1e-12));
-    CHECK(scalings[1].fiber);
+    CHECK(scalings[1].filled);
     CHECK_THAT(scalings[2].from, WithinAbs(0., 1e-12));
     CHECK_THAT(scalings[3].from, WithinAbs(0., 1e-12));
     CHECK(slot_value(printed, "filament_max_volumetric_speed", 1) < first_value(preset, "filament_max_volumetric_speed"));
     CHECK_THAT(slot_value(printed, "filament_max_volumetric_speed", 2), WithinAbs(first_value(preset, "filament_max_volumetric_speed"), 1e-12));
 }
 
-TEST_CASE("Carbon and glass fiber filaments are told by their type or a word of their name", "[NozzleFilamentScaling]")
+TEST_CASE("Fiber and wood filled filaments are told by their type or a word of their name", "[NozzleFilamentScaling]")
 {
-    const auto [type, name, fiber] = GENERATE(table<std::string, std::string, bool>({
+    const auto [type, name, filled] = GENERATE(table<std::string, std::string, bool>({
         { "PLA-CF", "Snapmaker PLA-CF @U1 0.4 nozzle", true },
         { "PA6-GF", "Generic PA6-GF", true },
         { "HPP4GF25", "Fiberon HPP4", true },
@@ -317,24 +344,197 @@ TEST_CASE("Carbon and glass fiber filaments are told by their type or a word of 
         { "PLA", "Generic PLA @U1 0.4 nozzle", false },
         { "PETG", "GFX PETG", false },
         { "TPU", "Flex @CF printer", false },
+        { "PLA", "Snapmaker PLA Wood @U1 0.4 nozzle", true },
+        { "PLA", "SUNLU Wood PLA @base", true },
+        { "PLA", "Driftwood PLA", false },
+        { "PLA", "Woodland Green PLA", false },
+        { "PP", "FILL3D PPCF @System", true },
+        { "PETG", "Fiberon PETG-rCF", true },
+        { "PC", "addnorth PC BLend HT LCF", false },
+        { "PA", "Generic PA CF20", true },
     }));
     INFO(type << " / " << name);
-    CHECK(NozzleFilament::fiber_filled(type, name) == fiber);
+    CHECK(NozzleFilament::filled_filament(type, name) == filled);
 }
 
-TEST_CASE("Nothing is scaled with the option off", "[NozzleFilamentScaling]")
+TEST_CASE("Every slot is rated with the option off, and nothing is scaled", "[NozzleFilamentScaling]")
 {
     auto bundle = load_snapmaker_bundle();
-    select_u1(*bundle, { 0.4, 0.2, 0.6, 0.8 }, { ONLY_04, ONLY_04, ONLY_04, ONLY_04 });
+    // One filament takes the single-slot path, here on the 0.2 mm extruder; four the per-slot one.
+    const size_t slots = GENERATE(size_t(1), size_t(4));
+    CAPTURE(slots);
+    const std::vector<double> sizes = slots == 1 ? std::vector<double>{ 0.2, 0.4, 0.4, 0.4 } : std::vector<double>{ 0.4, 0.2, 0.6, 0.8 };
+    select_u1(*bundle, sizes, std::vector<std::string>(slots, ONLY_04));
     bundle->filament_nozzle_scaling = false;
     std::vector<NozzleFilament::SlotScaling> scalings { { 0.4, 0.2, {} } };
     const DynamicPrintConfig printed = bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
     const DynamicPrintConfig plain   = bundle->full_config(false);
-    CHECK(std::none_of(scalings.begin(), scalings.end(), [](const NozzleFilament::SlotScaling &slot) { return slot.from > 0.; }));
+    REQUIRE(scalings.size() == slots);
+    for (size_t slot = 0; slot < slots; ++slot) {
+        INFO("slot " << slot << " on " << sizes[slot] << " mm");
+        const bool home = std::abs(sizes[slot] - 0.4) < 1e-9;
+        CHECK_THAT(scalings[slot].from, WithinAbs(0., 1e-12));
+        CHECK_THAT(scalings[slot].to, WithinAbs(sizes[slot], 1e-12));
+        // Made for 0.4 mm, with no profile of the maker for the other sizes.
+        CHECK_THAT(scalings[slot].made_for, WithinAbs(home ? 0. : 0.4, 1e-12));
+        CHECK(scalings[slot].unadapted == !home);
+        CHECK_FALSE(scalings[slot].version);
+    }
     for (const std::string &key : NozzleFilament::scaled_keys()) {
         INFO(key);
         CHECK(*printed.option(key) == *plain.option(key));
     }
+}
+
+TEST_CASE("A fiber or wood filament on a nozzle below 0.4 mm is flagged with the option on or off", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    const std::string name    = GENERATE(as<std::string>{}, PLA_CF_04, WOOD_04);
+    const bool        scaling = GENERATE(false, true);
+    CAPTURE(name, scaling);
+    const std::vector<double> sizes { 0.4, 0.2, 0.6, 0.8 };
+    select_u1(*bundle, sizes, { name, name, name, name });
+    bundle->filament_nozzle_scaling = scaling;
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == sizes.size());
+    for (size_t slot = 0; slot < sizes.size(); ++slot) {
+        INFO("slot " << slot << " on " << sizes[slot] << " mm");
+        CHECK(scalings[slot].filled == (sizes[slot] < 0.4));
+    }
+}
+
+TEST_CASE("A fiber filament on the small nozzle its maker made its preset for is not flagged", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    // A profile of the material for the 0.2 mm nozzle, which the U1 profiles lack.
+    const std::string     cf_02  = "Snapmaker PLA-CF @U1 0.2 nozzle";
+    DynamicPrintConfig    config = filament(*bundle, PLA_CF_04).config;
+    const VendorProfile  *vendor = filament(*bundle, PLA_CF_04).vendor;
+    config.option<ConfigOptionStrings>("compatible_printers", true)->values = { "Snapmaker U1 (0.2 nozzle)" };
+    Preset &preset    = bundle->filaments.load_preset(std::string(), cf_02, std::move(config), false);
+    preset.is_visible = true;
+    preset.is_system  = true;
+    preset.vendor     = vendor;
+
+    select_u1(*bundle, { 0.4, 0.2, 0.2, 0.4 }, { PLA_CF_04, cf_02, PLA_CF_04, PLA_CF_04 });
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    CHECK_FALSE(scalings[1].filled);
+    // The preset made for 0.4 mm on the other 0.2 mm nozzle is.
+    CHECK(scalings[2].filled);
+}
+
+TEST_CASE("A fiber filament made from the maker's unfilled profile for the small nozzle is flagged", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    // Saved from the 0.2 mm PLA as a carbon fiber one, by name or by type.
+    add_user_filament(*bundle, "My PLA-CF", PLA_02, { "Snapmaker U1 (0.2 nozzle)" });
+    add_user_filament(*bundle, "My fine PLA", PLA_02, { "Snapmaker U1 (0.2 nozzle)" });
+    filament(*bundle, "My fine PLA").config.option<ConfigOptionStrings>("filament_type", true)->values = { "PLA-CF" };
+    select_u1(*bundle, { 0.4, 0.2, 0.2, 0.2 }, { PLA_04, "My PLA-CF", "My fine PLA", PLA_02 });
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    CHECK(scalings[1].filled);
+    CHECK(scalings[2].filled);
+    CHECK_FALSE(scalings[3].filled);
+}
+
+TEST_CASE("A system preset made for another nozzle size is not scaled where the maker has a profile for the extruder's size", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    const bool follow = GENERATE(false, true);
+    CAPTURE(follow);
+    // The 0.4 mm preset on the 0.6 mm extruder; the 0.6 mm one exists.
+    select_u1(*bundle, { 0.4, 0.6, 0.4, 0.4 }, { PLA_04, PLA_04, PLA_04, PLA_04 });
+    bundle->nozzle_filament_enabled = follow;
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    CHECK(scalings[1].version);
+    CHECK_THAT(scalings[1].made_for, WithinAbs(0.4, 1e-12));
+    CHECK_THAT(scalings[1].from, WithinAbs(0., 1e-12));
+    CHECK(scalings[1].unadapted);
+}
+
+TEST_CASE("A system preset that keeps its unsaved changes on another nozzle size is unadapted", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    // The 0.4 mm preset on the 0.6 mm extruder, named by no other slot; the 0.6 mm one exists.
+    select_u1(*bundle, { 0.6, 0.4, 0.4, 0.4 }, { PLA_04, ONLY_04, ONLY_04, ONLY_04 });
+    bundle->nozzle_filament_enabled = true;
+    bundle->filaments.get_edited_preset().config.option<ConfigOptionInts>("nozzle_temperature")->values[0] += 5;
+    REQUIRE(bundle->filaments.current_is_dirty());
+    const std::vector<NozzleFilament::SlotTarget> targets = bundle->nozzle_filament_targets();
+    const auto kept = std::find_if(targets.begin(), targets.end(), [](const NozzleFilament::SlotTarget &target) { return target.slot == 0; });
+    REQUIRE(kept != targets.end());
+    // The follow rule keeps it.
+    CHECK_FALSE(kept->switches());
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    CHECK(scalings[0].version);
+    CHECK_THAT(scalings[0].from, WithinAbs(0., 1e-12));
+    CHECK(scalings[0].unadapted);
+}
+
+TEST_CASE("A user preset is the user's own on the extruders it fits when presets follow the nozzle size, and everywhere otherwise", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    // Both made from the 0.4 mm preset of a material without a 0.6 mm one.
+    add_user_filament(*bundle, "My PLA @0.6", ONLY_04, { "Snapmaker U1 (0.6 nozzle)" });
+    add_user_filament(*bundle, "My PLA @0.4", ONLY_04, { U1_04 });
+    const bool follow = GENERATE(false, true);
+    CAPTURE(follow);
+    select_u1(*bundle, { 0.4, 0.6, 0.6, 0.8 }, { ONLY_04, "My PLA @0.6", "My PLA @0.4", "My PLA @0.6" });
+    bundle->nozzle_filament_enabled = follow;
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    // Made for the size it is pinned to.
+    CHECK_THAT(scalings[1].made_for, WithinAbs(0.6, 1e-12));
+    CHECK_THAT(scalings[2].made_for, WithinAbs(0.4, 1e-12));
+    CHECK_THAT(scalings[3].made_for, WithinAbs(0.6, 1e-12));
+    CHECK_FALSE(scalings[1].unadapted);
+    // Pinned to another machine preset: not the user's own there while presets follow the nozzle size.
+    CHECK(scalings[2].unadapted == follow);
+    CHECK(scalings[3].unadapted == follow);
+}
+
+TEST_CASE("A user preset made for another nozzle size is unadapted also where the maker has a profile for the extruder's size", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    add_user_filament(*bundle, "My PLA", PLA_04, { U1_04 });
+    const bool follow = GENERATE(false, true);
+    CAPTURE(follow);
+    // The follow rule keeps a user preset without a counterpart for the 0.6 mm extruder.
+    select_u1(*bundle, { 0.4, 0.6, 0.4, 0.4 }, { PLA_04, "My PLA", PLA_04, PLA_04 });
+    bundle->nozzle_filament_enabled = follow;
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == 4);
+    CHECK(scalings[1].version);
+    CHECK_THAT(scalings[1].from, WithinAbs(0., 1e-12));
+    CHECK(scalings[1].unadapted == follow);
+}
+
+TEST_CASE("A slot printed by another extruder than the follow rule assigns is not unadapted while presets follow the nozzle size", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    const bool follow = GENERATE(false, true);
+    CAPTURE(follow);
+    // The plate's manual map sends filaments 2 and 5 to the 0.6 mm extruder 1; the follow rule has filament 2 on extruder 2 and filament 5 on none.
+    select_u1(*bundle, { 0.6, 0.4, 0.4, 0.4 }, std::vector<std::string>(5, ONLY_04));
+    bundle->nozzle_filament_enabled = follow;
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::vector<int>{ 1, 1, 3, 4, 1 }, std::nullopt, nullptr, fmmManual, &scalings);
+    REQUIRE(scalings.size() == 5);
+    CHECK(scalings[0].unadapted);
+    CHECK(scalings[1].unadapted == !follow);
+    CHECK(scalings[4].unadapted == !follow);
+    CHECK_FALSE(scalings[2].unadapted);
 }
 
 TEST_CASE("Values the user set are not scaled", "[NozzleFilamentScaling]")
@@ -452,20 +652,10 @@ TEST_CASE("A slot is reported as scaled only when one of its values changes", "[
 TEST_CASE("A filament preset that restricts no printer is scaled from 0.4 mm", "[NozzleFilamentScaling]")
 {
     auto bundle = load_snapmaker_bundle();
-    static VendorProfile library = [] {
-        VendorProfile v(PresetBundle::ORCA_FILAMENT_LIBRARY);
-        v.name = PresetBundle::ORCA_FILAMENT_LIBRARY;
-        return v;
-    }();
-    DynamicPrintConfig config = filament(*bundle, PLA_08).config;
-    config.option<ConfigOptionStrings>("compatible_printers", true)->values.clear();
-    config.option<ConfigOptionString>("compatible_printers_condition", true)->value.clear();
-    Preset &preset    = bundle->filaments.load_preset(std::string(), "Library PLA", std::move(config), false);
-    preset.is_visible = true;
-    preset.is_system  = true;
-    preset.vendor     = &library;
-    const std::string type  = preset.config.option<ConfigOptionStrings>("filament_type")->values.front();
-    const double      speed = first_value(preset, "filament_max_volumetric_speed");
+    add_library_filament(*bundle, "Library PLA", PLA_08);
+    const Preset     &preset = filament(*bundle, "Library PLA");
+    const std::string type   = preset.config.option<ConfigOptionStrings>("filament_type")->values.front();
+    const double      speed  = first_value(preset, "filament_max_volumetric_speed");
 
     const std::vector<double> sizes { 0.4, 0.2, 0.6, 0.8 };
     select_u1(*bundle, sizes, { "Library PLA", "Library PLA", "Library PLA", "Library PLA" });
@@ -475,6 +665,25 @@ TEST_CASE("A filament preset that restricts no printer is scaled from 0.4 mm", "
         CHECK_THAT(slot_value(printed, "filament_max_volumetric_speed", slot), WithinAbs(expected_flow(type, speed, 0.4, sizes[slot]), 1e-9));
     }
     CHECK_THAT(slot_value(printed, "filament_max_volumetric_speed", 0), WithinAbs(speed, 1e-12));
+}
+
+TEST_CASE("A filament preset that restricts no printer is made for no nozzle size", "[NozzleFilamentScaling]")
+{
+    auto bundle = load_snapmaker_bundle();
+    add_library_filament(*bundle, "Library PLA", PLA_08);
+    const std::vector<double> sizes { 0.4, 0.2, 0.6, 0.8 };
+    select_u1(*bundle, sizes, { "Library PLA", "Library PLA", "Library PLA", "Library PLA" });
+    std::vector<NozzleFilament::SlotScaling> scalings;
+    bundle->full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
+    REQUIRE(scalings.size() == sizes.size());
+    for (size_t slot = 0; slot < sizes.size(); ++slot) {
+        INFO("slot " << slot << " on " << sizes[slot] << " mm");
+        const bool home = std::abs(sizes[slot] - 0.4) < 1e-9;
+        CHECK_THAT(scalings[slot].made_for, WithinAbs(0., 1e-12));
+        CHECK_FALSE(scalings[slot].unadapted);
+        // Still scaled from 0.4 mm with the option on.
+        CHECK_THAT(scalings[slot].from, WithinAbs(home ? 0. : 0.4, 1e-12));
+    }
 }
 
 TEST_CASE("A manual map decides the nozzle of a filament, also one given for the plate", "[NozzleFilamentScaling]")
@@ -538,7 +747,7 @@ TEST_CASE("A filament of another brand on a nozzle of another size is scaled onc
         std::vector<NozzleFilament::SlotScaling> scalings;
         const DynamicPrintConfig printed = bundle.full_config_for_print(false, std::nullopt, std::nullopt, nullptr, std::nullopt, &scalings);
         REQUIRE(scalings.size() == 2);
-        CHECK(scalings[1].fiber);
+        CHECK(scalings[1].filled);
         const auto *self   = printed.option<ConfigOptionInts>("filament_self_index");
         const auto *values = printed.option<ConfigOptionFloats>("filament_max_volumetric_speed");
         REQUIRE(self != nullptr);

@@ -967,6 +967,10 @@ public:
     void            update_process_follows_nozzle();
     // Snapmaker Orca: hands preference "filament_nozzle_scaling" to the preset bundle and re-applies the background process.
     void            update_filament_nozzle_scaling();
+    // Snapmaker Orca: the pop-up that turning on "filament_nozzle_scaling" shows; true on OK.
+    bool            confirm_filament_nozzle_scaling(wxWindow *parent);
+    // Snapmaker Orca: turns on "filament_nozzle_scaling" once the user confirms.
+    void            enable_filament_nozzle_scaling();
     void            open_presetbundledialog(size_t open_on_tab = 0, const std::string& highlight_option = std::string());
     void            open_plugins_dialog(size_t open_on_tab = 0, const std::string& highlight_option = std::string());
     // Called on the GUI thread after an audit prompt stores a grant outside the Plugins dialog.

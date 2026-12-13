@@ -1580,6 +1580,45 @@ TEST_CASE("A user filament saved from a slot is pinned to the machine preset of 
     CHECK(NozzleFilament::printer_to_pin(*bundle, 0) == U1_06);
 }
 
+TEST_CASE("A filament saved in a slot whose extruder it does not fit is pinned to that extruder's machine preset", "[NozzleFilament][FilamentFlow]")
+{
+    auto bundle = load_snapmaker_bundle();
+    const char *const PETG_04 = "Generic PETG @U1 0.4 nozzle";
+    add_user_filament(*bundle, "My PETG", PETG_04);
+    // Extruder 2 carries 0.6 mm; every slot holds the 0.4 mm preset.
+    select_u1(*bundle, { 0.4, 0.6, 0.4, 0.4 }, { PETG_04, PETG_04, PETG_04, PETG_04 });
+    const Preset &system = system_filament(*bundle, PETG_04);
+    const Preset &user   = system_filament(*bundle, "My PETG");
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, system, 1) == U1_06);
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, user, 1) == U1_06);
+    // On the 0.4 mm extruder of slot 1 both fit; no slot, no extruder.
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, system, 0).empty());
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, user, 0).empty());
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, system, -1).empty());
+}
+
+TEST_CASE("A filament preset is made for the nozzle size of its own printer list, else of its system ancestor's", "[NozzleFilament]")
+{
+    auto bundle = load_snapmaker_bundle();
+    add_user_filament(*bundle, "My PLA", PLA_04);
+    Preset *user = bundle->filaments.find_preset("My PLA", false, true);
+    REQUIRE(user != nullptr);
+    CHECK_THAT(NozzleFilament::preset_nozzle_size(*bundle, *user), Catch::Matchers::WithinAbs(0.4, 1e-9));
+    user->config.option<ConfigOptionStrings>("compatible_printers", true)->values = { U1_06 };
+    CHECK_THAT(NozzleFilament::preset_nozzle_size(*bundle, *user), Catch::Matchers::WithinAbs(0.6, 1e-9));
+    user->config.option<ConfigOptionStrings>("compatible_printers", true)->values.clear();
+    CHECK_THAT(NozzleFilament::preset_nozzle_size(*bundle, *user), Catch::Matchers::WithinAbs(0.4, 1e-9));
+}
+
+TEST_CASE("A filament saved with the nozzle size rule off keeps its printer list", "[NozzleFilament][FilamentFlow]")
+{
+    auto bundle = load_snapmaker_bundle();
+    const char *const PETG_04 = "Generic PETG @U1 0.4 nozzle";
+    select_u1(*bundle, { 0.4, 0.6, 0.4, 0.4 }, { PETG_04, PETG_04, PETG_04, PETG_04 });
+    bundle->nozzle_filament_enabled = false;
+    CHECK(NozzleFilament::extruder_to_pin(*bundle, system_filament(*bundle, PETG_04), 1).empty());
+}
+
 TEST_CASE("A filament saved under a new name takes over only the slots whose extruder it fits", "[NozzleFilament][FilamentFlow]")
 {
     auto bundle = load_snapmaker_bundle();
